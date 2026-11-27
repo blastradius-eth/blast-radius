@@ -23,7 +23,7 @@
 
 When a bug turns up in shared code (a compiler, a library, a contract everyone copied), the urgent question is who else runs it, and how much money sits behind each copy. Today nobody holds that list, so responders rebuild it by hand while attackers race them.
 
-Blast Radius builds that map **before** any bug appears. You describe the bug, and it lists every deployment that runs the code on Ethereum, Arbitrum One, OP Mainnet, Base and Polygon PoS, ranked by value at risk at any block, in seconds. The list comes with a hash commitment, so responders can later prove exactly who was on it and when they were told. Then it helps work the list:
+Blast Radius builds that map **before** any bug appears. You describe the bug, and it lists every deployment that runs the code on Ethereum, Arbitrum One, OP Mainnet, Base and Polygon PoS, ranked by value at risk at any block, within minutes. The list comes with a hash commitment, so responders can later prove exactly who was on it and when they were told. Then it helps work the list:
 - who the team behind each contract is, and how to reach them;
 - who can pause or upgrade it;
 - a tamper-evident disclosure case per incident;
@@ -36,7 +36,7 @@ It was built for [TheDAO Security Fund's](https://thedao.fund) coordinated-discl
 1. **Collect.** It enumerates verified contracts, pulls each one's source and compiler settings, follows factories to every clone they deployed, and reads the runtime bytecode of everything, verified or not. It needs no protocol-specific knowledge.
 2. **Fingerprint.** It records each contract's ingredients:
    - compiler version, from verified settings or from the metadata the compiler appended to the bytecode
-   - inheritance tree, library files and their versions (OpenZeppelin, solmate, solady, thirdweb, and others)
+   - inheritance tree and library files (OpenZeppelin, solmate, solady, thirdweb, and others), with OpenZeppelin versions read from its file headers
    - notable code features in the source, and opcode flags in the bytecode (DELEGATECALL, SELFDESTRUCT, CREATE2, TSTORE, ...)
    - function selectors read from the dispatcher, and a similarity signature of the code
    - declared security contact, bytecode hash, and which implementation each proxy or clone runs
@@ -140,7 +140,7 @@ Run `npm run cli -- --help` for every command and option.
 
 ## Replays
 
-A replay builds the index with **generic discovery only**, so the victims are never added by hand. It then runs the incident's bug signature at a block before the first exploit and checks where the contracts that were really drained land.
+A replay builds the index with **generic discovery only**, so the victims are never added by hand (the ERC-2771 replay starts from the exploited TIME token and the factory that deployed it, the way a disclosure starts from one affected contract). It then runs the incident's bug signature at a block before the first exploit and checks where the contracts that were really drained land.
 
 Results on the current Ethereum index, 26 November 2026 (`replay <id> --skip-ingest`, which reuses the index instead of rebuilding it):
 
@@ -182,7 +182,7 @@ The core holds one shared client per outside service (Etherscan, the RPC pools, 
   - set `BLAST_PUBLIC_RPC=off`, and list no public node in `RPC_URLS`, because URLs you list there are always used;
   - set `BLAST_SOURCIFY=off` too, if Sourcify should not see your lookups either.
 - **Keys stay with their service.** The Blockscout key goes only in an `Authorization` header to `api.blockscout.com`, never in a URL. Sourcify and the public RPC nodes get no key and no identifying header. Set `BLAST_SOURCIFY_CONTACT` if you want Sourcify to be able to reach you, as its fair-use rules ask.
-- **Hash commitments.** Every query result is hashed (query, chains, blocks, time and ranked list). Publish the hash before you notify teams, then publish the list after the fix. A case's public log shows only hashes, counts and timestamps until disclosure, then the full log without private notes or contact details.
+- **Hash commitments.** Every query result is hashed (query, chains, blocks, time and ranked list). Publish the hash before you notify teams, and the list only once no deployment on it is left unpatched: until then it is a list of targets. A case's public log shows only hashes, counts and timestamps until disclosure, then the full log without private notes or contact details.
 - **Untrusted content.** Contract names, sources, labels, contacts and `security.txt` files are attacker-controlled.
   - The web app escapes all of it and sends a strict CSP. Contacts are linked only as validated `mailto:` or `https:` URLs.
   - Outbound requests to URLs that come from data or users (`security.txt`, webhooks) go through a fetcher that refuses private and metadata addresses, pins the checked address and re-checks every redirect.
@@ -199,7 +199,7 @@ The core holds one shared client per outside service (Etherscan, the RPC pools, 
 ## Limits and roadmap
 
 - **Coverage.**
-  - Ethereum is indexed for Vyper; Solidity discovery is paged.
+  - Vyper discovery is complete on Ethereum, Arbitrum One and OP Mainnet; Solidity discovery is paged and still running.
   - Blockscout lists verified contracts by language on Ethereum and OP Mainnet without a key, and on Arbitrum with a free key. Base and Polygon left Blockscout's free plan on 1 October 2026.
   - Sourcify lists verified contracts on all five chains without a key, but not by language, and only within a daily budget. Its rules forbid crawling the API. A complete backfill would take its bulk export (about 140 GB), which Blast Radius deliberately does not download.
 - **Unverified contracts** are found through byte-identical code, proxy links, selectors and bytecode similarity. Similarity is sensitive to compiler codegen: the same source built by another compiler version can score low.

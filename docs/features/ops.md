@@ -9,7 +9,7 @@
 5. **A backup** command that writes a consistent, checked copy of the database.
 6. **A container and CI**: Dockerfile, `.dockerignore`, `docker-compose.yml`, `.github/workflows/ci.yml`.
 
-**Why it matters for disclosure.** TheDAO Security Fund asks for open public goods. A dependency map is only useful
+**Why it matters for disclosure.** A dependency map is only useful
 to the ecosystem if others can take it, check it and build on it: the export makes the index a dataset anyone may
 reuse without asking (CC0), with sha256 checksums so a copy can be verified; the OpenAPI document lets other tools
 (dashboards, disclosure bots, the fund's own reviewers) call an instance without reading its code; the doctor,
