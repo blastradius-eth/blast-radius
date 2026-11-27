@@ -1,3 +1,22 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
+    <img alt="Blast Radius: who else runs this bug?" src=".github/assets/banner-light.png" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <b>When a bug hits shared code, who else is exposed?</b><br>
+  Every deployed contract that runs a vulnerable compiler, library or code pattern, ranked by value at risk.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-FF5B1F?labelColor=0B1118"></a>
+  <img alt="Node 24 or later" src="https://img.shields.io/badge/node-%E2%89%A524-3E4F68?labelColor=0B1118">
+  <img alt="Chains: Ethereum, Arbitrum One, OP Mainnet, Base, Polygon PoS" src="https://img.shields.io/badge/chains-Ethereum%20%C2%B7%20Arbitrum%20%C2%B7%20OP%20%C2%B7%20Base%20%C2%B7%20Polygon-3E4F68?labelColor=0B1118">
+  <a href="https://x.com/blastradius_eth"><img alt="X: @blastradius_eth" src="https://img.shields.io/badge/%40blastradius__eth-0B1118?logo=x&logoColor=white"></a>
+</p>
+
 # Blast Radius
 
 **Who else runs this vulnerable code?**
