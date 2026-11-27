@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Blast Radius · who else runs this vulnerable code?</title>
+    <meta name="description" content="Describe a bug in shared code and get every deployment on Ethereum and its L2s that runs it, ranked by value at risk." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#app">Skip to content</a>
+    <header class="top" id="top">
+      <a class="brand" href="#/search" aria-label="Blast Radius home">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="14" class="ring r3" />
+          <circle cx="16" cy="16" r="9.5" class="ring r2" />
+          <circle cx="16" cy="16" r="5" class="ring r1" />
+          <circle cx="16" cy="16" r="2" class="core" />
+        </svg>
+        <span>Blast Radius</span>
+      </a>
+      <nav id="nav" aria-label="Main"></nav>
+      <a id="index-pill" class="pill" href="#/index" title="What the local index covers">Loading index…</a>
+      <a id="signout" class="signout" href="/logout" hidden>Sign out</a>
+    </header>
+    <div id="banners" class="banners"></div>
+    <main id="app" tabindex="-1"><p class="muted boot"><span class="spinner"></span>Loading…</p></main>
+    <div id="scrim" class="scrim" hidden></div>
+    <aside id="drawer" class="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1"></aside>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

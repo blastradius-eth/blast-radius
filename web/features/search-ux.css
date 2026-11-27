@@ -1,0 +1,118 @@
+/* search-ux: autocomplete, shortcut overlay, saved searches, runs, compare and query help.
+   Only the design tokens of web/style.css, so light and dark themes both work. Every class starts with sux-. */
+
+/* autocomplete listbox (positioned under the input through the CSSOM) */
+.sux-ac {
+  position: absolute; z-index: 40; margin: 0; padding: 4px; list-style: none;
+  max-height: 320px; overflow-y: auto; max-width: min(560px, 92vw);
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 9px; box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.sux-opt {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; align-items: baseline;
+  padding: 6px 9px; border-radius: 6px; cursor: pointer;
+}
+.sux-opt:hover { background: var(--panel-2); }
+.sux-opt.active { background: var(--accent-soft); outline: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
+.sux-v { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; color: var(--text); }
+.sux-n { color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.sux-d { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+
+/* dialogs (shortcut list, save) */
+.sux-dialog {
+  width: min(560px, 94vw); padding: 18px 20px; border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+}
+.sux-dialog::backdrop { background: rgb(10 12 18 / 45%); }
+.sux-dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.sux-dhead h2 { font-size: 17px; }
+.sux-dhead .icon-btn { padding: 2px 8px; }
+.sux-keys td { vertical-align: top; }
+.sux-kcell { white-space: nowrap; width: 1%; }
+:where([data-view^='search-ux-'], .sux-dialog, .sux-formlinks) kbd {
+  display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 5px; text-align: center;
+  font-family: var(--mono); font-size: 12px; color: var(--text);
+  background: var(--panel-2); border: 1px solid var(--border-strong); box-shadow: inset 0 -1px 0 var(--border-strong);
+}
+.sux-saveform .row-actions { margin-top: 14px; }
+.sux-formerr:empty { display: none; }
+.sux-formlinks { margin: 2px 0 10px; }
+.sux-formlinks button.link { font-size: 13px; }
+
+/* row cursor (j/k) in our tables; the core results table has its own focus style */
+[data-sux-row] { outline: none; }
+[data-sux-row]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+tr[data-sux-row]:focus-visible td { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+tr[data-sux-row].selected td { background: color-mix(in srgb, var(--link) 7%, var(--panel)); }
+
+/* tables */
+.sux-tablecard { overflow: hidden; margin-bottom: 14px; }
+.sux-table td { vertical-align: top; }
+.sux-table .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0; }
+.sux-table td.sel { width: 34px; }
+/* The query summary gets a real column: with overflow-wrap: anywhere and no minimum, automatic table layout squeezed it
+   to a few characters on phones (the table scrolls sideways inside .tablewrap anyway). */
+.sux-sumcell { min-width: 14rem; max-width: 460px; overflow-wrap: break-word; }
+.sux-sumcell .name { display: block; }
+.sux-namecell { min-width: 180px; max-width: 320px; overflow-wrap: anywhere; }
+.sux-notes { color: var(--muted); font-size: 12.5px; white-space: pre-wrap; margin-top: 2px; }
+.sux-lastcell { white-space: nowrap; }
+.sux-pincell { width: 36px; }
+.sux-pin { padding: 1px 7px; font-size: 15px; line-height: 1.3; }
+.sux-pin[aria-pressed='true'] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.sux-inline { display: grid; gap: 6px; }
+.sux-inline .row-actions { margin: 0; }
+.sux-confirm { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; }
+button.sux-danger { color: var(--hot); border-color: color-mix(in srgb, var(--hot) 45%, transparent); }
+.sux-chainblock { display: inline-flex; gap: 5px; align-items: center; margin-right: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sux-filter { background: color-mix(in srgb, var(--link) 7%, var(--panel)); border: 1px solid color-mix(in srgb, var(--link) 30%, transparent); margin: 0 0 14px; }
+.sux-cmpbtn { padding: 6px 14px; font-size: 13px; }
+
+/* compare */
+.sux-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+@media (max-width: 760px) { .sux-sides { grid-template-columns: 1fr; } }
+.sux-side { padding: 14px 16px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.sux-sidehead { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12.5px; }
+.sux-side .row-actions { display: flex; gap: 10px; align-items: center; margin: 4px 0 0; }
+.sux-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.sux-stats.sux-six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 980px) { .sux-stats, .sux-stats.sux-six { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.stat .v.sux-down, b.sux-down { color: var(--hot); }
+.stat .v.sux-up, b.sux-up { color: var(--ok); }
+.sux-fall { display: grid; gap: 5px; margin-top: 16px; }
+.sux-step { display: grid; grid-template-columns: 220px minmax(0, 1fr) 96px; gap: 10px; align-items: center; font-size: 12.5px; }
+@media (max-width: 640px) { .sux-step { grid-template-columns: 120px minmax(0, 1fr) 76px; } }
+.sux-steplbl { color: var(--muted); }
+.sux-stepval { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.sux-track { display: flex; height: 12px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.sux-bar { display: block; height: 100%; width: 0; min-width: 2px; }
+.sux-bar.sux-zero { min-width: 0; }
+.sux-total .sux-bar { background: color-mix(in srgb, var(--accent) 55%, var(--panel-2)); }
+.sux-down .sux-bar { background: var(--hot); }
+.sux-up .sux-bar { background: var(--ok); }
+.sux-cover .sux-bar { background: repeating-linear-gradient(135deg, var(--warn) 0 4px, color-mix(in srgb, var(--warn) 45%, var(--panel-2)) 4px 8px); }
+.sux-thresholds { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border); }
+.sux-thresholds .spacer { flex: 1; }
+.sux-thresholds label.mini input { width: 90px; }
+.sux-sec { padding: 14px 16px; margin-top: 14px; }
+.sux-sec h2 { font-size: 16px; }
+.sux-sechead .hint { margin: 4px 0 10px; }
+.sux-diff td.contract { min-width: 220px; }
+.sux-diff td.contract a.name { display: block; }
+tr.sux-drained td:first-child, tr.sux-removed td:first-child { box-shadow: inset 3px 0 0 var(--hot); }
+tr.sux-added td:first-child { box-shadow: inset 3px 0 0 var(--ok); }
+tr.sux-valuedOnlyInB td:first-child, tr.sux-valuedOnlyInA td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+
+/* query help */
+.sux-toc { margin: -10px 0 14px; font-size: 13px; }
+.sux-help .sux-sec:focus { outline: none; }
+.sux-h3 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.sux-fields td:first-child { white-space: nowrap; }
+.sux-ex { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.sux-ex code { background: var(--code-bg); padding: 1px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+.sux-examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-top: 10px; }
+.sux-example { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.sux-example h3 { font-size: 14px; }
+.sux-example p { margin: 0; font-size: 13px; }
+.sux-example .row-actions { margin-top: auto; display: flex; gap: 10px; align-items: center; }
+.sux-json { margin: 0; padding: 8px 10px; background: var(--code-bg); border-radius: 7px; font-size: 11.5px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,0 +1,64 @@
+/* Bytecode feature: drawer section, search fields, row badge. Uses the design tokens of style.css (light and dark). */
+
+.bc-body .bc-h { margin: 18px 0 8px; font-size: 13px; font-weight: 650; color: var(--text); }
+.bc-body .bc-h .faint { font-weight: 400; }
+.bc-kv { margin-top: 4px; }
+.bc-kv dd .badge { margin-left: 4px; }
+.bc-hash { overflow-wrap: anywhere; }
+.bc-flags { margin: 0; }
+.bc-proxy { margin-top: 0; }
+.bc-thresh { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.bc-thresh select { width: auto; padding: 4px 8px; font-size: 12.5px; }
+
+table.bc-sels td { padding: 5px 10px; }
+table.bc-sels .bc-sig { overflow-wrap: anywhere; }
+table.bc-sels td.num, table.bc-sels th.num { text-align: right; white-space: nowrap; }
+/* The look of the core's collapsible sections (style.css details.adv), under the feature's own class: the core finds its
+   own sections by that class (it opens "Advanced: regular expressions" for a loaded regex), so a feature section
+   carrying it would be opened, and the core's left hidden, instead. */
+details.bc-adv { margin: 4px 0 14px; }
+details.bc-adv summary { cursor: pointer; color: var(--muted); font-weight: 550; font-size: 13px; }
+details.bc-adv[open] summary { margin-bottom: 12px; }
+details.bc-more { margin-top: 6px; }
+
+ol.bc-similar { list-style: none; margin: 0; padding: 0; }
+ol.bc-similar li {
+  display: grid;
+  grid-template-columns: 44px 70px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.bc-pct { font-variant-numeric: tabular-nums; text-align: right; font-weight: 600; }
+.bc-bar { position: relative; height: 6px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; }
+.bc-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); border-radius: 999px; }
+.bc-who { min-width: 0; overflow-wrap: anywhere; }
+.bc-who .cbadge { margin-left: 4px; }
+
+details.bc-search .bc-mode { display: inline-flex; gap: 8px; margin: -4px 0 12px; }
+details.bc-search .bc-row { margin-top: 4px; }
+details.bc-search .bc-chain select { max-width: 320px; }
+@media (max-width: 640px) {
+  ol.bc-similar li { grid-template-columns: 40px 48px minmax(0, 1fr); gap: 8px; }
+}
+
+/* style.css styles text inputs only; give the similarity number input the same look */
+details.bc-search input[type='number'] {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+/* opcode flags in the search group: a wrapping row of checkboxes */
+details.bc-search .bc-flags-field { border: 0; margin: 4px 0 0; padding: 0; min-width: 0; }
+details.bc-search .bc-flags-field > legend.lbl { padding: 0; margin-bottom: 6px; font-weight: 600; font-size: 13px; }
+details.bc-search .bc-flags-field > legend.lbl small { font-weight: 400; color: var(--faint); margin-left: 6px; }
+details.bc-search .bc-flag-list { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
+details.bc-search .bc-flag-list .check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-family: var(--mono); }
+.bc-alone { margin-top: 8px; }

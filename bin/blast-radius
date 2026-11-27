@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher: run the Blast Radius CLI from anywhere.
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+exec node --disable-warning=ExperimentalWarning "$DIR/src/cli.ts" "$@"

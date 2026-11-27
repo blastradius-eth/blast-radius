@@ -1,0 +1,116 @@
+/* ops: the API and data page (#/api). Only the design tokens of style.css, so light and dark themes both work. */
+
+.ops-panel { margin-top: 4px; }
+.ops-toolbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 2px 0 6px; }
+/* style.css styles text inputs only: give the search box the same look (light and dark). */
+.ops-filter input[type='search'] {
+  width: min(460px, 82vw); font: inherit; color: var(--text); -webkit-appearance: none; appearance: none;
+  background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px;
+}
+.ops-filter input[type='search']::-webkit-search-cancel-button { cursor: pointer; }
+.ops-spacer { flex: 1; }
+.ops-toolbar a.ghost { white-space: nowrap; }
+
+.ops-group { margin-top: 22px; }
+.ops-gtitle { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 15px; margin: 0 0 8px; }
+.ops-gtitle .badge { margin-right: 0; }
+.ops-gdesc { font-weight: 400; font-size: 12.5px; }
+.ops-list { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); overflow: hidden; }
+.ops-ep + .ops-ep { border-top: 1px solid var(--border); }
+.ops-ep > summary { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; list-style: none; min-width: 0; }
+.ops-ep > summary::-webkit-details-marker { display: none; }
+.ops-ep > summary::before { content: '▸'; color: var(--faint); font-size: 11px; width: 10px; flex: none; }
+.ops-ep[open] > summary::before { content: '▾'; }
+.ops-ep > summary:hover { background: var(--panel-2); }
+.ops-ep > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 0; }
+.ops-path { font-size: 13px; color: var(--text); overflow-wrap: break-word; min-width: 0; }
+.ops-sum { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-flags { display: inline-flex; gap: 2px; flex: none; }
+.ops-flags .badge { margin-right: 0; }
+
+.ops-m {
+  flex: none; display: inline-block; min-width: 58px; padding: 3px 6px; border-radius: 5px; border: 1px solid;
+  font: 700 11px/1.2 var(--mono); text-align: center; letter-spacing: 0.02em;
+}
+.ops-m.get { color: var(--link); border-color: color-mix(in srgb, var(--link) 40%, transparent); background: color-mix(in srgb, var(--link) 8%, var(--panel)); }
+.ops-m.post { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: var(--ok-soft); }
+.ops-m.put, .ops-m.patch { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); }
+.ops-m.delete { color: var(--hot); border-color: color-mix(in srgb, var(--hot) 40%, transparent); background: color-mix(in srgb, var(--hot) 8%, var(--panel)); }
+
+.ops-body { padding: 6px 16px 16px 34px; border-top: 1px dashed var(--border); background: var(--panel-2); min-width: 0; }
+.ops-body h4 { margin: 16px 0 6px; font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.ops-desc { margin: 10px 0 0; }
+.ops-meta { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 10px 0 0; font-size: 12.5px; }
+.ops-meta div { display: flex; gap: 6px; min-width: 0; }
+.ops-meta dt { color: var(--faint); }
+.ops-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.ops-pattern { font-size: 11.5px; color: var(--muted); }
+.ops-params { width: 100%; font-size: 12.5px; }
+.ops-params td, .ops-params th { vertical-align: top; text-align: left; }
+
+.ops-schema, .ops-schema ul { list-style: none; margin: 0; }
+.ops-schema { padding: 0; font-size: 12.5px; }
+.ops-schema ul { padding: 2px 0 2px 16px; border-left: 1px solid var(--border); margin-left: 4px; }
+.ops-schema li { padding: 2px 0; overflow-wrap: anywhere; }
+.ops-prop { color: var(--text); font-weight: 600; }
+.ops-type { font-family: var(--mono); font-size: 11.5px; color: var(--accent-text); }
+.ops-req { font-size: 11px; font-weight: 600; color: var(--hot); }
+.ops-pdesc { color: var(--muted); }
+.ops-facts { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+
+.ops-responses { list-style: none; margin: 0; padding: 0; }
+.ops-responses > li { padding: 4px 0; }
+.ops-responses .ops-schema { margin: 4px 0 4px 44px; }
+.ops-more { margin: 2px 0 2px 44px; font-size: 12.5px; }
+.ops-more > summary { cursor: pointer; color: var(--link); width: max-content; }
+.ops-more > .ops-schema { margin-left: 0; }
+.ops-code { display: inline-block; min-width: 40px; font: 700 12px/1.4 var(--mono); }
+.ops-code.c2 { color: var(--ok); }
+.ops-code.c3 { color: var(--link); }
+.ops-code.c4 { color: var(--warn); }
+.ops-code.c5, .ops-code.cd { color: var(--hot); }
+
+.ops-curl { position: relative; }
+.ops-curl pre { margin: 0; padding: 10px 76px 10px 12px; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; font-size: 12.5px; line-height: 1.55; }
+.ops-curl .ops-copy { position: absolute; top: 6px; right: 6px; }
+
+/* data exports */
+.ops-data { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.ops-card { padding: 16px 18px; }
+.ops-card h2, .ops-h2 { font-size: 16px; margin: 0 0 6px; }
+.ops-form { display: grid; gap: 10px; margin-top: 12px; }
+.ops-form fieldset { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px 10px; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+.ops-form legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
+.ops-form .hint { flex-basis: 100%; margin: 2px 0 0; }
+.ops-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ops-job { margin-top: 12px; }
+.ops-job:empty { display: none; }
+.ops-jobline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.ops-ok { color: var(--ok); margin: 8px 0 0; }
+.ops-export { padding: 12px 14px; margin-bottom: 12px; }
+.ops-export-head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; }
+.ops-export-head h3 { font-size: 14px; margin: 0 0 2px; }
+.ops-export-head .faint { font-size: 12.5px; }
+.ops-sensitive { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+/* The heading takes focus after a delete (tabindex=-1): show where focus went, without an outline on mouse clicks. */
+.ops-h2:focus { outline: none; }
+.ops-h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* position: relative keeps absolutely positioned children (the sr-only header text) inside the scroll box. */
+.ops-panel .tablewrap { position: relative; }
+.ops-files { width: 100%; font-size: 12.5px; }
+.ops-files th.num, .ops-files td.num, .ops-doctor td.num, .ops-doctor th.num { text-align: right; white-space: nowrap; }
+.ops-sha { font-size: 11.5px; }
+button.ops-danger { color: var(--hot); border-color: var(--hot); }
+.ops-license { font-size: 12.5px; color: var(--muted); margin: 14px 0 0; max-width: 880px; }
+
+/* doctor */
+.ops-doctor { width: 100%; font-size: 12.5px; margin-top: 10px; }
+.ops-doctor td { vertical-align: top; overflow-wrap: anywhere; }
+.ops-verdict { margin: 12px 0 0; font-weight: 600; }
+.ops-verdict.ok { color: var(--ok); }
+.ops-verdict.bad { color: var(--hot); }
+
+@media (max-width: 720px) {
+  .ops-sum { display: none; }
+  .ops-body { padding-left: 14px; }
+}

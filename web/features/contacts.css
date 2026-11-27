@@ -1,0 +1,84 @@
+/* contacts feature: Team column, drawer section, notification plan dialog, registry view.
+   Only the design tokens of style.css are used, so light and dark themes both work. */
+
+/* results: Team column */
+td.ct-col { min-width: 150px; max-width: 240px; overflow-wrap: anywhere; }
+.ct-team { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ct-team .ct-name { font-weight: 600; }
+.ct-team .ct-name.unknown { font-weight: 400; color: var(--faint); }
+.ct-best { font-size: 12px; margin-top: 2px; color: var(--muted); max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge.ct-conf { font-size: 10px; padding: 0 6px; }
+
+/* contact lists */
+ul.ct-contacts { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 5px; }
+li.ct-contact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; }
+.ct-kind { display: inline-block; min-width: 82px; font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+.ct-val { overflow-wrap: anywhere; }
+.ct-copy { font-size: 12px !important; }
+.ct-none { color: var(--warn); font-size: 13px; margin: 6px 0; }
+/* a contact one contract declares for itself (scope 'contract'): never the team's */
+li.ct-contact.ct-own .ct-val { color: var(--muted); }
+.badge.ct-declared { font-size: 10px; padding: 0 6px; }
+.ct-declaredbox { margin: 8px 0 4px; padding: 6px 10px; border: 1px dashed color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 8px; background: var(--warn-soft); }
+.ct-declaredbox p { margin: 0 0 4px; }
+.ct-declaredbox ul.ct-contacts { margin: 4px 0 2px; }
+td.ct-rowdecl { font-size: 12px; max-width: 200px; overflow-wrap: anywhere; }
+.ct-lookupnote:empty, .ct-pending:empty { display: none; }
+
+/* drawer section */
+.ct-teamline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ct-teamline .ct-teamname { font-size: 15px; }
+.ct-sectxt { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.ct-sectxt ul { margin: 4px 0 0; padding-left: 18px; color: var(--warn); }
+.ct-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+details.ct-prov { margin-top: 12px; }
+details.ct-prov summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 550; }
+table.ct-provtab { margin-top: 8px; font-size: 12px; }
+table.ct-provtab td { vertical-align: top; overflow-wrap: anywhere; }
+table.ct-provtab td:first-child { white-space: nowrap; color: var(--muted); }
+
+/* entry form (drawer and view) */
+form.ct-form { margin-top: 12px; padding: 14px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--panel-2); }
+form.ct-form h4 { margin: 0 0 10px; font-size: 14px; }
+form.ct-form .ct-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 14px; }
+form.ct-form .ct-grid .wide { grid-column: 1 / -1; }
+@media (max-width: 640px) { form.ct-form .ct-grid { grid-template-columns: 1fr; } }
+form.ct-form label.field { margin-bottom: 0; }
+form.ct-form textarea { min-height: 76px; }
+form.ct-form .ct-errors { margin: 10px 0 0; }
+form.ct-form .actions { margin-top: 12px; }
+
+/* notification plan dialog */
+dialog.ct-dialog { width: min(980px, 96vw); max-height: 92vh; padding: 0; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: var(--shadow); }
+dialog.ct-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.ct-dwrap { padding: 18px 20px 22px; }
+.ct-dhead { display: flex; align-items: flex-start; gap: 12px; }
+.ct-dhead h2 { font-size: 19px; flex: 1; }
+.ct-dhead .icon-btn { padding: 3px 9px; }
+.ct-sum { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0 4px; font-size: 13px; color: var(--muted); }
+.ct-sum b { color: var(--text); }
+ol.ct-groups { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 12px; }
+/* min-width 0: a grid item would otherwise grow to its content's width (an open deployment table), past the screen */
+li.ct-group { padding: 12px 14px; min-width: 0; }
+li.ct-group.unknown { border-style: dashed; }
+.ct-ghead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.ct-ghead h3 { font-size: 15px; margin: 0; }
+.ct-ghead .ct-gval { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
+li.ct-group details { margin-top: 8px; }
+li.ct-group details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+li.ct-group table { margin-top: 6px; font-size: 12.5px; }
+li.ct-group td.addr { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+
+/* registry view */
+.ct-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; padding: 12px 14px; margin-bottom: 14px; }
+.ct-tools label.field { margin: 0; min-width: 180px; }
+.ct-tools .spacer { flex: 1; }
+table.ct-table td { vertical-align: top; overflow-wrap: anywhere; }
+table.ct-table td.ct-key { font-family: var(--mono); font-size: 12px; max-width: 240px; }
+table.ct-table td.ct-acts { white-space: nowrap; text-align: right; }
+table.ct-table td.ct-acts .ghost { margin-left: 6px; }
+/* position: relative makes it the containing block of the .sr-only header labels (absolutely positioned), so they are
+   clipped and scrolled with the table instead of widening whatever holds it (the plan dialog on a phone) */
+.ct-listwrap { overflow-x: auto; position: relative; }
+.ct-empty { padding: 26px; text-align: center; color: var(--muted); }
+.ct-importreport { margin: 10px 0 0; font-size: 13px; }

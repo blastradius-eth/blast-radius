@@ -1,0 +1,17 @@
+# The build context is an allow-list: only what the image needs. Everything else stays out, in particular .env (keys),
+# data/ (the index), wip/, .git, node_modules (installed in the image by npm ci) and the tests.
+*
+!src
+!web
+!bin
+!docs
+!package.json
+!package-lock.json
+
+# Never, even inside the allowed folders.
+**/.env
+**/.env.*
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/.DS_Store

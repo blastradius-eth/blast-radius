@@ -1,0 +1,51 @@
+/* Sourcify feature: drawer section and row badge. Uses the design tokens of style.css (light and dark). */
+
+.sf-body { font-size: 13px; }
+.sf-body > p:first-child { margin-top: 0; }
+.sf-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; margin: 0 0 6px; }
+.sf-status .badge { margin-right: 0; }
+.sf-meaning { color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.sf-sub { margin: 0 0 8px; }
+.sf-note { margin: 8px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); overflow-wrap: anywhere; }
+.sf-note.sf-only,
+.sf-note.sf-differ { color: var(--text); background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.sf-kv { margin-top: 8px; }
+.sf-kv dd { min-width: 0; overflow-wrap: anywhere; }
+.sf-kv dd .badge { margin-left: 4px; }
+.sf-fqn { display: block; font-size: 11.5px; overflow-wrap: anywhere; }
+.sf-delegates { display: block; }
+.sf-problem .err { margin-top: 0; }
+
+.sf-chains { margin-top: 10px; }
+.sf-chains > p { margin: 0; }
+.sf-other > p { margin: 0 0 4px; }
+ul.sf-chainlist { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
+ul.sf-chainlist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+ul.sf-chainlist .badge { margin-right: 0; }
+details.sf-more { margin-top: 6px; }
+details.sf-more p { margin: 4px 0 0; overflow-wrap: anywhere; }
+
+.sf-verify { margin-top: 10px; }
+.sf-verify .row-actions { margin-top: 6px; }
+.sf-last { margin: 6px 0 0; overflow-wrap: anywhere; }
+.sf-confirm { margin-top: 8px; border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: var(--warn-soft); color: var(--text); }
+.sf-confirm:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sf-confirm p { overflow-wrap: anywhere; }
+.sf-vstatus { margin: 6px 0 0; overflow-wrap: anywhere; }
+.sf-vstatus:empty { display: none; }
+.sf-vstatus:focus { outline: none; }
+
+/* The Sourcify view (#/sourcify): today's budgets and discovery per chain. */
+.sf-budget p { margin: 0; overflow-wrap: anywhere; }
+.sf-disc-wrap { overflow-x: auto; margin-top: 10px; }
+.sf-disc td { vertical-align: top; overflow-wrap: anywhere; }
+.sf-disc-acts { white-space: nowrap; }
+.sf-disc-acts button + button { margin-left: 4px; }
+
+@media (max-width: 640px) {
+  .sf-status { gap: 4px 6px; }
+  .sf-verify .row-actions > button { flex: 1 1 auto; }
+  .sf-disc-acts { white-space: normal; }
+  .sf-disc-acts button { display: block; width: 100%; margin: 0 0 4px; }
+  .sf-disc-acts button + button { margin-left: 0; }
+}

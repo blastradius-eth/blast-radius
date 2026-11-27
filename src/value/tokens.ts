@@ -1,0 +1,152 @@
+/**
+ * Assets counted as "held value", per chain: the chain's native coin (from the chain registry) plus large, liquid
+ * tokens on that chain. Prices and decimals come from DefiLlama, so a wrong address here simply prices at zero
+ * instead of producing a wrong number. The lists are deliberately generic (top tokens by liquidity), not tuned to
+ * any incident. Addresses are lowercase.
+ *
+ * Every L2 address was checked on 2026-11-25 against https://coins.llama.fi/prices/current/<prefix>:<address>
+ * (batched per chain): each returned a price with the expected symbol. DefiLlama names some bridged tokens after
+ * the canonical asset (USDC.e and USDbC as "USDC", Arbitrum and Polygon USDT as "USDT0", WPOL as "WMATIC"); the
+ * labels below say which token it is. Dropped after the check: sUSD on OP Mainnet (no price). Priced but left out
+ * to keep each list at 20 or fewer: FRAX on Arbitrum, FRAX and LUSD on OP Mainnet, DEGEN on Base.
+ */
+export type Token = { symbol: string; address: string };
+
+export const TOKENS: Record<number, Token[]> = {
+  // Ethereum
+  1: [
+    { symbol: 'WETH', address: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2' },
+    { symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
+    { symbol: 'USDT', address: '0xdac17f958d2ee523a2206206994597c13d831ec7' },
+    { symbol: 'DAI', address: '0x6b175474e89094c44da98b954eedeac495271d0f' },
+    { symbol: 'WBTC', address: '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599' },
+    { symbol: 'stETH', address: '0xae7ab96520de3a18e5e111b5eaab095312d7fe84' },
+    { symbol: 'wstETH', address: '0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0' },
+    { symbol: 'rETH', address: '0xae78736cd615f374d3085123a210448e74fc6393' },
+    { symbol: 'cbETH', address: '0xbe9895146f7af43049ca1c1ae358b0541ea49704' },
+    { symbol: 'frxETH', address: '0x5e8422345238f34275888049021821e8e08caa1f' },
+    { symbol: 'sfrxETH', address: '0xac3e018457b222d93114458476f3e3416abbe38f' },
+    { symbol: 'weETH', address: '0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee' },
+    { symbol: 'FRAX', address: '0x853d955acef822db058eb8505911ed77f175b99e' },
+    { symbol: 'LUSD', address: '0x5f98805a4e8be255a32880fdec7f6728c6568ba0' },
+    { symbol: 'crvUSD', address: '0xf939e0a03fb07f59a73314e73794be0e57ac1b4e' },
+    { symbol: 'USDe', address: '0x4c9edd5852cd905f086c759e8383e09bff1e68b3' },
+    { symbol: 'sUSDe', address: '0x9d39a5de30e57443bff2a8307a4256c8797a3497' },
+    { symbol: 'USDS', address: '0xdc035d45d973e3ec169d2276ddab16f1e407384f' },
+    { symbol: 'sDAI', address: '0x83f20f44975d03b1b09e64809b757c47f942beea' },
+    { symbol: 'GHO', address: '0x40d16fc0246ad3160ccc09b8d0d3a2cd28ae6c2f' },
+    { symbol: 'PYUSD', address: '0x6c3ea9036406852006290770bedfcaba0e23a0e8' },
+    { symbol: 'TUSD', address: '0x0000000000085d4780b73119b644ae5ecd22b376' },
+    { symbol: 'cbBTC', address: '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf' },
+    { symbol: 'tBTC', address: '0x18084fba666a33d37592fa2633fd49a74dd93a88' },
+    { symbol: 'CRV', address: '0xd533a949740bb3306d119cc777fa900ba034cd52' },
+    { symbol: 'CVX', address: '0x4e3fbd56cd56c3e72c1403e103b45db9da5b9d2b' },
+    { symbol: 'LDO', address: '0x5a98fcbea516cf06857215779fd812ca3bef1b32' },
+    { symbol: 'AAVE', address: '0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9' },
+    { symbol: 'UNI', address: '0x1f9840a85d5af5bf1d1762f925bdaddc4201f984' },
+    { symbol: 'LINK', address: '0x514910771af9ca656af840dff83e8264ecf986ca' },
+    { symbol: 'MKR', address: '0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2' },
+    { symbol: 'COMP', address: '0xc00e94cb662c3520282e6f5717214004a7f26888' },
+    { symbol: 'SNX', address: '0xc011a73ee8576fb46f5e1c5751ca3b9fe0af2a6f' },
+    { symbol: 'BAL', address: '0xba100000625a3754423978a60c9317c58a424e3d' },
+    { symbol: 'YFI', address: '0x0bc529c00c6401aef6d220be8c6ea1667f6ad93e' },
+    { symbol: 'FXS', address: '0x3432b6a60d23ca0dfca7761b7ab56459d9c964d0' },
+    { symbol: 'ENA', address: '0x57e114b691db790c35207b2e685d4a43181e6061' },
+    { symbol: 'PEPE', address: '0x6982508145454ce325ddbe47a25d4ec3d2311933' },
+    { symbol: 'SHIB', address: '0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce' },
+    { symbol: 'APE', address: '0x4d224452801aced8b2f0aebe155379bb5d594381' },
+  ],
+  // Arbitrum One
+  42161: [
+    { symbol: 'USDC', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831' },
+    { symbol: 'USDC.e', address: '0xff970a61a04b1ca14834a43f5de4533ebddb5cc8' },
+    { symbol: 'USDT0', address: '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9' },
+    { symbol: 'WETH', address: '0x82af49447d8a07e3bd95bd0d56f35241523fbab1' },
+    { symbol: 'WBTC', address: '0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f' },
+    { symbol: 'cbBTC', address: '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf' },
+    { symbol: 'tBTC', address: '0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40' },
+    { symbol: 'DAI', address: '0xda10009cbd5d07dd0cecc66161fc93d7c9000da1' },
+    { symbol: 'USDe', address: '0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34' },
+    { symbol: 'crvUSD', address: '0x498bf2b1e120fed3ad3d42ea2165e9b73f99c1e5' },
+    { symbol: 'wstETH', address: '0x5979d7b546e38e414f7e9822514be443a4800529' },
+    { symbol: 'weETH', address: '0x35751007a407ca6feffe80b3cb397736d2cf4dbe' },
+    { symbol: 'rETH', address: '0xec70dcb4a1efa46b8f2d97c310c9c4790ba5ffa8' },
+    { symbol: 'ARB', address: '0x912ce59144191c1204e64559fe8253a0e49e6548' },
+    { symbol: 'LINK', address: '0xf97f4df75117a78c1a5a0dbb814af92458539fb4' },
+    { symbol: 'UNI', address: '0xfa7f8980b0f1e64a2062791cc3b0871572f1f7f0' },
+    { symbol: 'AAVE', address: '0xba5ddd1f9d7f570dc94a51479a000e3bce967196' },
+    { symbol: 'GMX', address: '0xfc5a1a6eb076a2c7ad06ed22c90d7e710e35ad0a' },
+    { symbol: 'PENDLE', address: '0x0c880f6761f1af8d9aa9c466984b80dab9a8c9e8' },
+    { symbol: 'CRV', address: '0x11cdb42b0eb46d95f990bedd4695a6e3fa034978' },
+  ],
+  // OP Mainnet
+  10: [
+    { symbol: 'USDC', address: '0x0b2c639c533813f4aa9d7837caf62653d097ff85' },
+    { symbol: 'USDC.e', address: '0x7f5c764cbc14f9669b88837ca1490cca17c31607' },
+    { symbol: 'USDT', address: '0x94b008aa00579c1307b0ef2c499ad98a8ce58e58' },
+    { symbol: 'USDT0', address: '0x01bff41798a0bcf287b996046ca68b395dbc1071' },
+    { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006' },
+    { symbol: 'WBTC', address: '0x68f180fcce6836688e9084f035309e29bf0a2095' },
+    { symbol: 'tBTC', address: '0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40' },
+    { symbol: 'DAI', address: '0xda10009cbd5d07dd0cecc66161fc93d7c9000da1' },
+    { symbol: 'USDe', address: '0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34' },
+    { symbol: 'wstETH', address: '0x1f32b1c2345538c0c6f582fcb022739c4a194ebb' },
+    { symbol: 'weETH', address: '0x5a7facb970d094b6c7ff1df0ea68d99e6e73cbff' },
+    { symbol: 'rETH', address: '0x9bcef72be871e61ed4fbbc7630889bee758eb81d' },
+    { symbol: 'cbETH', address: '0xaddb6a0412de1ba0f936dcaeb8aaa24578dcf3b2' },
+    { symbol: 'OP', address: '0x4200000000000000000000000000000000000042' },
+    { symbol: 'LINK', address: '0x350a791bfc2c21f9ed5d10980dad2e2638ffa7f6' },
+    { symbol: 'UNI', address: '0x6fd9d7ad17242c41f7131d257212c54a0e816691' },
+    { symbol: 'AAVE', address: '0x76fb31fb4af56892a25e32cfc43de717950c9278' },
+    { symbol: 'SNX', address: '0x8700daec35af8ff88c16bdf0418774cb3d7599b4' },
+    { symbol: 'VELO', address: '0x9560e827af36c94d2ac33a39bce1fe78631088db' },
+    { symbol: 'CRV', address: '0x0994206dfe8de6ec6920ff4d779b0d950605fb53' },
+  ],
+  // Base
+  8453: [
+    { symbol: 'USDC', address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
+    { symbol: 'USDbC', address: '0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca' },
+    { symbol: 'USDT', address: '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2' },
+    { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006' },
+    { symbol: 'cbBTC', address: '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf' },
+    { symbol: 'tBTC', address: '0x236aa50979d5f3de3bd1eeb40e81137f22ab794b' },
+    { symbol: 'DAI', address: '0x50c5725949a6f0c72e6c4a641f24049a917db0cb' },
+    { symbol: 'USDe', address: '0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34' },
+    { symbol: 'EURC', address: '0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42' },
+    { symbol: 'crvUSD', address: '0x417ac0e078398c154edfadd9ef675d30be60af93' },
+    { symbol: 'wstETH', address: '0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452' },
+    { symbol: 'weETH', address: '0x04c0599ae5a44757c0af6f9ec3b93da8976c150a' },
+    { symbol: 'cbETH', address: '0x2ae3f1ec7f1f5012cfeab0185bfc7aa3cf0dec22' },
+    { symbol: 'rETH', address: '0xb6fe221fe9eef5aba221c348ba20a1bf5e73624c' },
+    { symbol: 'AERO', address: '0x940181a94a35a4569e4529a3cdfb74e38fd98631' },
+    { symbol: 'LINK', address: '0x88fb150bdc53a65fe94dea0c9ba0a6daf8c6e196' },
+    { symbol: 'UNI', address: '0xc3de830ea07524a0761646a6a4e4be0e114a3c83' },
+    { symbol: 'AAVE', address: '0x63706e401c06ac8513145b7687a14804d17f814b' },
+    { symbol: 'VIRTUAL', address: '0x0b3e328455c4059eeb9e3f84b5543f74e24e7e1b' },
+    { symbol: 'CRV', address: '0x8ee73c484a26e0a5df2ee2a4960b789967dd0415' },
+  ],
+  // Polygon PoS
+  137: [
+    { symbol: 'USDC', address: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359' },
+    { symbol: 'USDC.e', address: '0x2791bca1f2de4661ed88a30c99a7a9449aa84174' },
+    { symbol: 'USDT0', address: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f' },
+    { symbol: 'WPOL', address: '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270' },
+    { symbol: 'WETH', address: '0x7ceb23fd6bc0add59e62ac25578270cff1b9f619' },
+    { symbol: 'WBTC', address: '0x1bfd67037b42cf73acf2047067bd4f2c47d9bfd6' },
+    { symbol: 'DAI', address: '0x8f3cf7ad23cd3cadbd9735aff958023239c6a063' },
+    { symbol: 'wstETH', address: '0x03b54a6e9a984069379fae1a4fc4dbae93b3bccd' },
+    { symbol: 'MaticX', address: '0xfa68fb4628dff1028cfec22b4162fccd0d45efb6' },
+    { symbol: 'stMATIC', address: '0x3a58a54c066fdc0f2d55fc9c89f0415c92ebf3c4' },
+    { symbol: 'LINK', address: '0x53e0bca35ec356bd5dddfebbd1fc0fd03fabad39' },
+    { symbol: 'UNI', address: '0xb33eaad8d922b1083446dc23f610c2567fb5180f' },
+    { symbol: 'AAVE', address: '0xd6df932a45c0f255f85145f286ea0b292b21c90b' },
+    { symbol: 'CRV', address: '0x172370d5cd63279efa6d502dab29171933a610af' },
+    { symbol: 'crvUSD', address: '0xc4ce1d6f5d98d65ee25cf85e9f2e9dcfee6cb5d6' },
+    { symbol: 'QUICK', address: '0xb5c064f955d8e7f38fe0460c556a72987494ee17' },
+    { symbol: 'SAND', address: '0xbbba073c31bf03b8acf7c28ef0738decf3695683' },
+    { symbol: 'GHST', address: '0x385eeac5cb85a38a9a07a70c73e0a3271cfb54a7' },
+  ],
+};
+
+/** The valuation token list for a chain (empty for a chain without one: only its native coin is counted). */
+export const tokensFor = (chainId: number): Token[] => TOKENS[chainId] ?? [];

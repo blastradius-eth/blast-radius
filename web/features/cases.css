@@ -1,0 +1,199 @@
+/* Cases (web/features/cases.js). Uses the app's tokens from style.css, so light and dark both work.
+   Chart: a one-hue ordinal ramp for the three stages (contacted -> acknowledged -> mitigated), validated with the
+   dataviz palette checks against the card surface in each mode (light end >= 2:1, monotone lightness, one hue). */
+
+.cases-chart,
+.cases-legend,
+.cases-tip {
+  --cs-con: #86b6ef; /* contacted, no answer yet */
+  --cs-ack: #3987e5; /* acknowledged */
+  --cs-mit: #184f95; /* mitigated */
+}
+@media (prefers-color-scheme: dark) {
+  .cases-chart,
+  .cases-legend,
+  .cases-tip {
+    --cs-con: #1c5cab;
+    --cs-ack: #3987e5;
+    --cs-mit: #86b6ef;
+  }
+}
+
+/* list page */
+.cases-top { display: flex; gap: 18px; align-items: flex-start; justify-content: space-between; }
+.cases-top .ghost { margin-top: 8px; flex: none; }
+.cases-filters { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 14px; }
+.cases-filters .spacer, .cases-exports .spacer, .cases-entry-head .spacer { flex: 1; }
+.cases-counts { color: var(--muted); font-size: 13px; }
+.cases-counts b { color: var(--text); }
+.cases-listcard { overflow: hidden; }
+.cases-table td { vertical-align: top; }
+.cases-title-link { font-weight: 600; overflow-wrap: anywhere; }
+.cases-more { padding: 0 12px 12px; }
+.badge.cases-muted { color: var(--faint); border-color: var(--border); background: transparent; }
+
+/* case page */
+.cases-back { margin: 0 0 10px; font-size: 13px; }
+.cases-section { margin-top: 16px; }
+.cases-head { padding: 18px 20px; }
+.cases-titlerow { display: flex; gap: 14px; align-items: flex-start; }
+.cases-titles { flex: 1; min-width: 0; }
+.cases-titles h1 { overflow-wrap: anywhere; }
+.cases-sub { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 4px; }
+.cases-editform { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--border); }
+.cases-summary { margin-top: 12px; }
+.cases-summary summary { cursor: pointer; color: var(--muted); font-weight: 550; font-size: 13px; }
+.cases-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cases-summary .cases-pre { margin: 8px 0 0; font-size: 13.5px; }
+
+.cases-steps { list-style: none; display: flex; flex-wrap: wrap; gap: 4px; padding: 0; margin: 18px 0 12px; }
+.cases-steps li {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px 5px 9px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 600; color: var(--faint); background: var(--panel-2); border: 1px solid var(--border);
+}
+.cases-steps li .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); margin: 0; }
+.cases-steps li.done { color: var(--muted); }
+.cases-steps li.done .dot { background: var(--ok); }
+.cases-steps li.now { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
+.cases-steps li.now .dot { background: var(--accent); }
+.cases-flow { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+
+.cases-meta { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 24px; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border); font-size: 13px; }
+@media (max-width: 760px) { .cases-meta { grid-template-columns: 1fr; } }
+.cases-embargo { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.cases-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex-basis: 100%; }
+.cases-inline input { width: auto; }
+.cases-lists { display: flex; flex-direction: column; gap: 3px; }
+.cases-lists code, .cases-meta code { background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
+.cases-exports { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; }
+
+/* metrics */
+.cases-metrics { padding: 16px 20px 18px; }
+.cases-statuses { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 14px; font-size: 13px; }
+.cases-count { display: inline-flex; align-items: center; gap: 4px; }
+.cases-count b { font-variant-numeric: tabular-nums; }
+.cases-count.zero { opacity: 0.5; }
+.cases-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 18px; }
+@media (max-width: 860px) { .cases-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cases-kpis .stat .v { font-variant-numeric: normal; font-size: 22px; }
+.cases-revalue { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--border); }
+
+.cases-chartfig { margin: 18px 0 0; }
+.cases-chartfig figcaption { font-size: 13.5px; margin-bottom: 8px; }
+.cases-chart { position: relative; min-height: 60px; }
+.cases-chart-empty { padding: 18px 0; margin: 0; }
+.cases-plot { position: relative; outline: none; border-radius: 6px; }
+.cases-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cases-plot svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.cases-plot .grid { stroke: var(--border); stroke-width: 1; shape-rendering: crispEdges; }
+.cases-plot .base { stroke: var(--border-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.cases-plot .tick { fill: var(--muted); font: 11px var(--sans); font-variant-numeric: tabular-nums; }
+.cases-plot .cursor { fill: color-mix(in srgb, var(--text) 6%, transparent); }
+.cases-plot path.con { fill: var(--cs-con); }
+.cases-plot path.ack { fill: var(--cs-ack); }
+.cases-plot path.mit { fill: var(--cs-mit); }
+.cases-plot .col.on path { filter: brightness(1.08); }
+.cases-tip {
+  position: absolute; z-index: 2; min-width: 190px; pointer-events: none;
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow);
+  padding: 8px 10px; font-size: 12.5px;
+}
+.cases-tip .tday { color: var(--muted); margin-bottom: 4px; }
+.cases-tip .trow { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.cases-tip .trow b { font-variant-numeric: tabular-nums; }
+.cases-tip .key { display: inline-block; width: 12px; height: 3px; border-radius: 2px; }
+.cases-tip .key.con, .cases-legend .sw.con { background: var(--cs-con); }
+.cases-tip .key.ack, .cases-legend .sw.ack { background: var(--cs-ack); }
+.cases-tip .key.mit, .cases-legend .sw.mit { background: var(--cs-mit); }
+.cases-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 0; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+.cases-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.cases-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.cases-tableview { margin-top: 10px; font-size: 13px; }
+.cases-tableview summary { cursor: pointer; color: var(--muted); }
+.cases-tableview .tablewrap { max-height: 280px; overflow: auto; margin-top: 6px; }
+
+/* targets */
+#cases-targets, #cases-logsec { padding: 14px 16px 16px; }
+.cases-addform { padding: 12px 0 4px; border-top: 1px dashed var(--border); margin-bottom: 10px; }
+.cases-ttable td { vertical-align: top; }
+/* Positioned, so visually hidden labels (the "Actions" header, a dismissed flag's explanation) stay inside the
+   scrolling table instead of widening the page. */
+#cases-targets .tablewrap, .cases-ttable th { position: relative; }
+.cases-ttable select { width: auto; padding: 4px 6px; font-size: 12.5px; }
+.cases-ttable tr.cases-flagged td { background: color-mix(in srgb, var(--warn) 6%, var(--panel)); }
+.cases-contract { min-width: 180px; }
+.cases-contract .name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.cases-contract .addr { display: block; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.cases-val { white-space: nowrap; min-width: 150px; }
+.cases-val > span { display: block; }
+.cases-flag { display: flex !important; flex-wrap: wrap; gap: 2px 8px; align-items: center; justify-content: flex-end; margin-top: 4px; }
+.cases-dismissed { margin-top: 4px; border-bottom: 1px dotted var(--border-strong); cursor: help; }
+/* Who can act on the target: wraps (so it never widens the column), at most two lines. */
+.cases-contract .cases-controls { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; margin-top: 2px; }
+label.cases-checkmini { font-size: 12.5px; color: var(--muted); font-weight: 550; }
+label.cases-checkmini input { margin: 0; }
+.cases-dialog input[type='datetime-local'], .cases-inline input[type='datetime-local'] {
+  font: inherit; color: var(--text); color-scheme: light dark;
+  background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 7px 10px;
+}
+.cases-dialog input[type='datetime-local'] { width: 100%; }
+.cases-dialog input[type='datetime-local']:focus, .cases-inline input[type='datetime-local']:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.cases-times { margin-top: 3px; }
+.cases-contacts { max-width: 220px; overflow-wrap: anywhere; font-size: 12.5px; }
+/* Stacked contact links (an email above a website) are separate targets: each line is at least 24px tall, so a pointer
+   or a finger lands on the one meant (WCAG 2.5.8 target spacing). */
+.cases-contacts > div { min-height: 24px; display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
+.cases-contacts > div > a { padding: 3px 0; }
+.cases-contacts .cases-declared a, .cases-contacts .cases-declared span:not(.faint) { color: var(--muted); }
+.cases-contactsbar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: -4px 0 12px; }
+.cases-tactions { text-align: right; }
+.cases-tactions .link { display: block; margin: 0 0 6px auto; font-size: 12.5px; white-space: nowrap; }
+.cases-notesrow td { background: var(--panel-2); }
+.cases-notesrow textarea { font-family: var(--sans); font-size: 13px; }
+.cases-none { padding: 10px 2px; margin: 0; }
+.cases-pager { justify-content: center; margin-top: 12px; }
+
+/* log */
+#cases-logsec .cardhead { flex-wrap: wrap; }
+.cases-logform { padding: 10px 0 6px; margin-bottom: 8px; border-bottom: 1px dashed var(--border); }
+.cases-logrow { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.cases-logrow > .field { min-width: 150px; }
+.cases-logrow > .cases-grow { flex: 1; min-width: 220px; }
+.cases-logform textarea { font-family: var(--sans); font-size: 13px; }
+.cases-logform .row-actions { align-items: center; }
+.cases-log { list-style: none; padding: 0; margin: 8px 0 0; }
+.cases-entry { padding: 10px 2px; border-bottom: 1px solid var(--border); }
+.cases-entry:last-child { border-bottom: 0; }
+.cases-entry-head { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.cases-entry-head .seq { font-family: var(--mono); font-size: 12px; color: var(--faint); min-width: 32px; }
+.cases-entry-body { margin: 4px 0 0 40px; font-size: 13px; overflow-wrap: anywhere; }
+.cases-entry-body code { background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
+.cases-entry-hash { margin: 3px 0 0 40px; font-size: 11.5px; color: var(--faint); }
+.cases-entry-hash .link { font-size: 11.5px; margin-left: 6px; }
+.cases-privtext { border-bottom: 1px dotted var(--border-strong); }
+.cases-clip { display: inline-block; max-width: min(60ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.badge.cases-private { text-transform: none; font-weight: 600; color: var(--muted); }
+.cases-verify { margin: 4px 0 10px; font-size: 13px; overflow-wrap: anywhere; }
+.cases-verify code { font-size: 11.5px; }
+.cases-verify.bad { color: var(--hot); }
+@media (max-width: 640px) { .cases-entry-body, .cases-entry-hash { margin-left: 0; } }
+
+/* dialog */
+.cases-dialog {
+  width: min(560px, 94vw); padding: 0; border: 1px solid var(--border-strong); border-radius: 12px;
+  background: var(--panel); color: var(--text); box-shadow: 0 20px 60px rgb(0 0 0 / 25%);
+}
+.cases-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.cases-dlg-form { padding: 18px 20px 16px; }
+.cases-dlg-form h2 { font-size: 18px; margin-bottom: 6px; }
+.cases-dlg-form textarea { font-family: var(--sans); font-size: 13.5px; }
+.cases-dlg-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 12px; }
+.cases-editrow { grid-template-columns: minmax(0, 1fr) 180px; }
+@media (max-width: 520px) { .cases-dlg-row, .cases-editrow { grid-template-columns: 1fr; gap: 0; } }
+.cases-dlg-err { margin: 0 0 10px; }
+.cases-dlg-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+/* drawer section */
+.cases-drawer { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.cases-drawer a { font-weight: 600; overflow-wrap: anywhere; }
+.cases-drawer-meta { display: block; margin-top: 3px; color: var(--muted); }

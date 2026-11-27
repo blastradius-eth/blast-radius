@@ -1,0 +1,27 @@
+{
+  "name": "blast-radius",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Who else runs this vulnerable code? An open map of shared code across Ethereum deployments, ranked by value at risk.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "blast-radius": "./bin/blast-radius"
+  },
+  "scripts": {
+    "cli": "node --disable-warning=ExperimentalWarning src/cli.ts",
+    "serve": "node --disable-warning=ExperimentalWarning src/cli.ts serve",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+  },
+  "dependencies": {
+    "viem": "2.58.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}

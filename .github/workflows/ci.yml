@@ -1,0 +1,81 @@
+# CI: typecheck and tests on Node 24, and a Docker image build with a smoke test (never pushed).
+# Third-party actions are pinned to full commit SHAs (the tag is in the comment); update both together.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install (no install scripts)
+        run: npm ci --ignore-scripts
+      - name: Typecheck
+        run: npx tsc --noEmit -p .
+      - name: Tests
+        run: npm test
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build (no push)
+        run: docker build --pull --tag blast-radius:ci .
+      - name: Smoke test (starts, refuses a public bind without a token, passes its healthcheck, needs the token)
+        run: |
+          set -eu
+          refused="$(timeout 60 docker run --rm blast-radius:ci 2>&1 || true)"
+          echo "$refused" | grep -q 'Refusing to listen on 0.0.0.0' || { echo "expected a refusal without BLAST_API_TOKEN, got: $refused" >&2; exit 1; }
+          token="$(openssl rand -hex 24)"
+          echo "::add-mask::$token"
+          docker run --detach --name blast-ci --health-interval 2s --health-start-period 2s \
+            --env BLAST_API_TOKEN="$token" --publish 127.0.0.1:8787:8787 blast-radius:ci
+          status=starting
+          for _ in $(seq 1 60); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' blast-ci)"
+            [ "$status" = healthy ] && break
+            sleep 1
+          done
+          test "$status" = healthy
+          curl -fsS http://127.0.0.1:8787/api/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/stats)" = 401
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8787/api/stats > /dev/null
+          test "$(docker exec blast-ci id -u)" != 0
+          # Runtime dependencies only: viem's tree, never the TypeScript compiler or its native binary.
+          docker exec blast-ci test -d node_modules/viem
+          docker exec blast-ci sh -c '! test -e node_modules/typescript && ! test -e node_modules/@typescript'
+      - name: Smoke test without a token (BLAST_ALLOW_PUBLIC=1 answers only to IP and localhost Host names)
+        run: |
+          set -eu
+          docker run --detach --name blast-ci-open --env BLAST_ALLOW_PUBLIC=1 --publish 127.0.0.1:8788:8787 blast-radius:ci
+          for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8788/api/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8788/api/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: rebind.attacker.example' http://127.0.0.1:8788/api/stats)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: localhost:8788' http://127.0.0.1:8788/api/stats)" = 200
+      - name: Container log
+        if: always()
+        run: |
+          docker logs blast-ci 2>&1 | tail -n 100 || true
+          docker logs blast-ci-open 2>&1 | tail -n 50 || true

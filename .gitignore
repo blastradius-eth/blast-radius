@@ -1,0 +1,15 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# local data (index, caches, exports)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# deps / build
+node_modules/
+dist/
+.DS_Store

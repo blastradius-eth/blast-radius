@@ -1,0 +1,42 @@
+# Blast Radius with Docker Compose.
+#
+#   cp .env.example .env        # Etherscan key, Infura project ids, and BLAST_API_TOKEN (required, see below)
+#   docker compose up -d --build
+#   open http://127.0.0.1:8787  # sign in with the token
+#
+# The server listens on 0.0.0.0 inside the container, and it refuses to start on a non-loopback address without
+# BLAST_API_TOKEN: put one in .env (32+ random characters, e.g. `openssl rand -hex 24`), plus BLAST_ADMIN_TOKEN if
+# API users should not be able to start jobs. Do not use BLAST_ALLOW_PUBLIC=1 instead: without a token anything that
+# reaches the port can read embargoed cases and start jobs. The port is published on the host's loopback only; change
+# "127.0.0.1:8787:8787" deliberately if others should reach it (then put it behind https and set BLAST_TRUST_PROXY=1).
+# A name you reach it by other than localhost or an IP address goes in BLAST_ALLOWED_HOSTS.
+# The index and dataset exports live in the named volume blast-data (/data in the container).
+# Health: `docker compose ps` shows the image's HEALTHCHECK (GET /api/health). Operations: `docker compose exec
+# blast-radius node --disable-warning=ExperimentalWarning src/cli.ts ops doctor` (or ops export, ops backup /data/backup.sqlite).
+services:
+  blast-radius:
+    build: .
+    image: blast-radius:local
+    init: true
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8787"
+      BLAST_DATA_DIR: /data
+      BLAST_DB: /data/blast.sqlite
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - blast-data:/data
+    # The app writes only to /data (and SQLite temp files to /tmp).
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  blast-data:
