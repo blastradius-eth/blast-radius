@@ -143,7 +143,7 @@ const port = await serve();
 
 test('every bytecode route lives under /api/bytecode/ and says what it does', () => {
   const mine = reg.routes().filter((r) => reg.ownerOf(r) === 'feature:bytecode');
-  assert.equal(mine.length, 4);
+  assert.equal(mine.length, 6, 'detail, selector, stats, backfill, and the code view: disasm, decompile (test/bytecode-decompile-http.test.ts)');
   for (const r of mine) {
     assert.ok(r.describe && r.summary, r.path.source);
     assert.match(r.path.source, /\\\/api\\\/bytecode/);
@@ -266,6 +266,11 @@ test('GET /api/bytecode/stats', async () => {
   assert.ok(r.json.codes.total >= 4);
   assert.equal(r.json.codes.withVyperMetadata, 3);
   assert.equal(r.json.addresses['1'].pending, 0);
+  // which disassembler runs (src/features/bytecode/evm-native.ts), without the binary's local path
+  const dis = r.json.disassembler;
+  assert.equal(dis.pinned, '4c832fe5b45e13eb2f978ffa5c6822b2a2e03057');
+  assert.equal(dis.engine, dis.available ? 'native' : 'port');
+  assert.deepEqual(Object.keys(dis).sort(), ['available', 'commit', 'engine', 'pinned', 'problem', 'via']);
 });
 
 test('POST /api/bytecode/backfill starts the job (202), dedupes (200), validates (400)', async () => {
@@ -397,6 +402,7 @@ test('CLI: bytecode show / similar / selector / stats / backfill / --help (child
   assert.match(sel.stdout, new RegExp(`${K} +- +clone of ${A}`));
   const stats = runCliChild(['bytecode', 'stats']);
   assert.equal(JSON.parse(stats.stdout).addresses['1'].pending, 0);
+  assert.equal(JSON.parse(stats.stdout).disassembler.pinned, '4c832fe5b45e13eb2f978ffa5c6822b2a2e03057');
   const bf = runCliChild(['bytecode', 'backfill']);
   assert.equal(bf.status, 0, bf.stderr);
   assert.equal(JSON.parse(bf.stdout).chains[0].checked, 0, 'nothing pending: no RPC call is made');

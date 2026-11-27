@@ -1,4 +1,5 @@
-# CI: typecheck and tests on Node 24, and a Docker image build with a smoke test (never pushed).
+# CI: typecheck and tests on Node 24 (with the native disassembler built, so its tests run against the real tool), and
+# a Docker image build with a smoke test (never pushed).
 # Third-party actions are pinned to full commit SHAs (the tag is in the comment); update both together.
 name: CI
 
@@ -28,6 +29,10 @@ jobs:
           cache: npm
       - name: Install (no install scripts)
         run: npm ci --ignore-scripts
+      # wjmelements/evm's bin/evm at the pinned commit (fetched from github.com, built with the runner's gcc and make)
+      # into vendor/evm: test/evm-native.test.ts then checks it against the pinned outputs instead of skipping.
+      - name: Build the native disassembler (npm run evm:build)
+        run: npm run evm:build
       - name: Typecheck
         run: npx tsc --noEmit -p .
       - name: Tests
@@ -66,6 +71,12 @@ jobs:
           # Runtime dependencies only: viem's tree, never the TypeScript compiler or its native binary.
           docker exec blast-ci test -d node_modules/viem
           docker exec blast-ci sh -c '! test -e node_modules/typescript && ! test -e node_modules/@typescript'
+          # The disassembler: the evm stage's binary, root-owned 0755, answering the probe, with the commit it was
+          # built from two directories up (where the app reads it), the one the script pins; no compiler came along.
+          test "$(docker exec blast-ci sh -c 'stat -c "%U %a" "$BLAST_EVM_BIN"')" = 'root 755'
+          test "$(docker exec blast-ci sh -c 'printf 33ff | "$BLAST_EVM_BIN" -d')" = 'SELFDESTRUCT(CALLER)'
+          test "$(docker exec blast-ci sh -c 'cat "$(dirname "$(dirname "$BLAST_EVM_BIN")")/.blast-commit"')" = "$(sed -n 's/^EVM_COMMIT=//p' scripts/build-evm.sh)"
+          docker exec blast-ci sh -c '! command -v gcc && ! command -v cc && ! command -v make && ! command -v git'
       - name: Smoke test without a token (BLAST_ALLOW_PUBLIC=1 answers only to IP and localhost Host names)
         run: |
           set -eu

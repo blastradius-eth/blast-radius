@@ -260,7 +260,7 @@ registerRoutes([
     path: /^\/api\/ops\/doctor$/,
     rateLimit: 6,
     describe:
-      'Health checks: Node, env (counts only), SQLite, migrations, WAL, disk, jobs, background work, features, RPC per chain, Blockscout, DefiLlama ({"etherscan": true} also checks the key) (admin)',
+      'Health checks: Node, env (counts only), SQLite, migrations, WAL, disk, jobs, background work, features, RPC per chain, Blockscout, DefiLlama, Sourcify, and the checks loaded features register ({"etherscan": true} also checks the key) (admin)',
     summary: 'Run the health checks (admin)',
     body: json({ type: 'object', additionalProperties: false, properties: { etherscan: { type: 'boolean', default: false, description: 'Also check the Etherscan key (spends one call)' } } }),
     response: json({ type: 'object', properties: { ok: { type: 'boolean' }, generatedAt: { type: 'string' }, counts: { type: 'object' }, checks: { type: 'array' } } }),
@@ -373,7 +373,7 @@ registerCommands([
     name: 'ops doctor',
     group: GROUP,
     usage: 'ops doctor [--etherscan] [--json]',
-    summary: 'check Node, env (counts only), SQLite, migrations, WAL, disk, jobs, background work, features, RPC per chain, Etherscan, Blockscout, DefiLlama, Sourcify',
+    summary: 'check Node, env (counts only), SQLite, migrations, WAL, disk, jobs, background work, features, RPC per chain, Etherscan, Blockscout, DefiLlama, Sourcify, and the checks loaded features register',
     help: '  Exits 1 when a check fails. Network checks make one small request each; --etherscan also spends one Etherscan call.',
     options: {
       etherscan: { type: 'boolean', describe: 'also check the Etherscan key (one call)' },

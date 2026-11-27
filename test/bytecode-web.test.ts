@@ -86,6 +86,32 @@ test('docs/features/bytecode.md points only at sections it has ("see ... below")
   for (const m of doc.replace(/\n/g, ' ').matchAll(/see "([^"]+)" below/g)) assert.ok(headings.has(m[1]), `no section "${m[1]}"`);
 });
 
+test('docs/features/bytecode.md names every test of the feature, and "How to test the code view" runs and describes each of the code view’s', () => {
+  const doc = fs.readFileSync(fileURLToPath(new URL('../docs/features/bytecode.md', import.meta.url)), 'utf8');
+  const folder = (/^Folder: [\s\S]*?\n\n/m.exec(doc)?.[0] ?? '').replace(/\s+/g, ' ');
+  const tests = fs.readdirSync(fileURLToPath(new URL('.', import.meta.url))).filter((f) => /^(bytecode[\w-]*|evm-native)\.test\.ts$/.test(f));
+  for (const f of tests) assert.ok(folder.includes(`\`test/${f}\``), `the Folder paragraph names test/${f}`);
+  // the code view's tests, as the Folder paragraph lists them
+  const own = [...(/The code view [\s\S]*?The native disassembler/.exec(folder)?.[0] ?? '').matchAll(/`(test\/[\w-]+\.test\.ts)`/g)].map((m) => m[1]);
+  const [, command = '', prose = ''] = /^### How to test the code view\n+```bash\n([\s\S]*?)```([\s\S]*?)^## /m.exec(doc) ?? [];
+  const runs = new Set(command.split(/\s+/));
+  assert.ok(own.includes('test/bytecode-decompile-http.test.ts') && runs.has('--test'), 'the doc reads as expected');
+  for (const f of own) {
+    assert.ok(runs.has(f), `the code view's test command runs ${f}`);
+    assert.ok(prose.includes(`\`${f}\``), `the code view's tests paragraph says what ${f} checks`);
+  }
+});
+
+test('web/features/bytecode/decompiled.js names every test that imports it, where it says its pure helpers run under Node', () => {
+  const dir = fileURLToPath(new URL('.', import.meta.url));
+  const src = fs.readFileSync(`${webDir}bytecode/decompiled.js`, 'utf8');
+  const header = src.slice(0, src.indexOf('\nimport ')).replace(/\s*\n\/\/\s*/g, ' ');
+  const tests = fs.readdirSync(dir).filter((f) => f.endsWith('.test.ts'));
+  const importers = tests.filter((f) => /\bimport\(String\(new URL\('\.\.\/web\/features\/bytecode\/decompiled\.js'|from '\.\.\/web\/features\/bytecode\/decompiled\.js'/.test(fs.readFileSync(`${dir}${f}`, 'utf8')));
+  assert.ok(importers.includes('bytecode-decompile-http.test.ts'), importers.join(' '));
+  for (const f of importers) assert.ok(header.includes(`test/${f}`), `the header names test/${f}`);
+});
+
 test('the search section does not carry the core’s "adv" class (the core opens its own regex section by it), and buttons stay focusable while busy', () => {
   const js = fs.readFileSync(new URL('../web/features/bytecode.js', import.meta.url), 'utf8');
   const css = fs.readFileSync(new URL('../web/features/bytecode.css', import.meta.url), 'utf8');

@@ -11,8 +11,26 @@
 # then answers only to IP-address and localhost Host names (plus BLAST_ALLOWED_HOSTS), so a DNS-rebinding page in
 # your browser cannot read it, but anything that reaches the port gets everything, writes included. Keys and tokens
 # go in at run time (--env-file, compose env_file), never into the image: .env is not part of the build context.
-# For byte-for-byte reproducible builds, pin the base image by digest:
+#
+# Two stages. The first, evm, builds the bytecode feature's disassembler: bin/evm of wjmelements/evm (William
+# Morriss's EVM toolkit in C, public domain under the Unlicense) at the commit scripts/build-evm.sh pins. Its compiler,
+# git and sources stay in that stage; the image takes the binary and the commit it was built from (vendor/evm/bin/evm
+# and vendor/evm/.blast-commit, all the script keeps). Without it the feature disassembles with its TypeScript port of
+# `evm -d` (docs/features/bytecode.md, "Disassembler: wjmelements/evm").
+# For byte-for-byte reproducible builds, pin the base image by digest (in both FROM lines):
 #   FROM node:24-slim@sha256:<digest from `docker buildx imagetools inspect node:24-slim`>
+
+# The evm stage starts from the image's own base, so the binary links against the C library it runs with. It is
+# cached until scripts/build-evm.sh changes (a new pin); building it fetches from github.com (wjmelements/evm, and the
+# bitcoin-core/secp256k1 commit that tree pins), and the script checks that each fetch is the pinned commit.
+FROM node:24-slim AS evm
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends build-essential ca-certificates git \
+  && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY scripts/build-evm.sh scripts/build-evm.sh
+RUN sh scripts/build-evm.sh
+
 FROM node:24-slim
 
 ENV NODE_ENV=production \
@@ -40,6 +58,15 @@ COPY docs ./docs
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME ["/data"]
+
+# The disassembler from the evm stage: the binary, owned by root with mode 0755 like the app's files (the server runs
+# it but cannot change it), off PATH (the app never looks a tool up there), named in BLAST_EVM_BIN; and the commit it
+# was built from, where the app reads it: .blast-commit two directories up from the binary, as in vendor/evm, so the
+# disassembler status (GET /api/bytecode/stats, bytecode stats, the doctor) names the commit. Added after the layers
+# above, which stay as they were.
+COPY --from=evm --chown=root:root --chmod=0755 /build/vendor/evm/bin/evm /usr/local/libexec/blast-radius/evm/bin/evm
+COPY --from=evm --chown=root:root --chmod=0644 /build/vendor/evm/.blast-commit /usr/local/libexec/blast-radius/evm/.blast-commit
+ENV BLAST_EVM_BIN=/usr/local/libexec/blast-radius/evm/bin/evm
 
 EXPOSE 8787
 

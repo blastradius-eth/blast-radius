@@ -14,7 +14,19 @@ comparable, so a disclosure list does not stop at verified source:
 
 Folder: `src/features/bytecode/` (backend), `web/features/bytecode.{js,css}` and `web/features/bytecode/logic.js`
 (browser; the pure helpers, tested under Node), tests `test/bytecode.test.ts`, `test/bytecode-store.test.ts`,
-`test/bytecode-http.test.ts`, `test/bytecode-web.test.ts`.
+`test/bytecode-http.test.ts`, `test/bytecode-web.test.ts`, `test/evm-native.test.ts`. The code view (disassembler
+and decompiler, see "Code: disassembly and decompiler" below) adds `disasm.ts` (the TypeScript disassembler: the port
+of `evm -d`, and the listing), `cfg.ts` (the control-flow graph), `decompile/` (the decompiler), `decompile-run.ts`
+and `decompile-worker.ts` (running them), the browser's `web/features/bytecode/decompiled.{js,css}`, and
+`test/bytecode-disasm.test.ts`, `test/bytecode-disasm-slow.test.ts`, `test/bytecode-cfg.test.ts`,
+`test/bytecode-cfg-deadline.test.ts`, `test/bytecode-decompile.test.ts`, `test/bytecode-decompile-storage.test.ts`,
+`test/bytecode-decompile-call-overflow.test.ts`, `test/bytecode-decompile-not-analyzed.test.ts`,
+`test/bytecode-decompile-limits.test.ts`, `test/bytecode-decompile-review.test.ts`,
+`test/bytecode-decompile-http.test.ts`, `test/bytecode-decompile-slots.test.ts`, `test/bytecode-code-panel.test.ts`,
+`test/bytecode-decompile-cli.test.ts` with their fixtures in `test/fixtures/evm-disasm/` and
+`test/fixtures/decompile/`. The native disassembler, wjmelements/evm, is run by `evm-native.ts`, built by
+`scripts/build-evm.sh` into `vendor/evm/`, and tested with `test/fixtures/evm-native/` (`fake-evm.js`, a stand-in,
+and `codes.json`, written by `scripts/evm-fixtures.ts`; below).
 
 ## What it adds
 
@@ -27,10 +39,12 @@ Folder: `src/features/bytecode/` (backend), `web/features/bytecode.{js,css}` and
 | Service | `bytecode:catch-up` | in the server, at start: when more than 2,000 contracts are pending (an upgraded index, a large ingest), `bytecode:backfill {limit: 10000}` again and again until none is (`BLAST_BYTECODE_CATCH_UP=off` leaves it to the schedule) |
 | Conditions | `selectors`, `similarTo`, `bytecodeCompiler`, `bytecodeFlags` | seed on their own, narrow when combined (fields below) |
 | Result enricher | `bytecode` | `row.extras.bytecode = {analyzed, compiler, compilerSource, similarity, flags, selectors, via}` |
-| Routes | `GET /api/bytecode/<chain>/<address>`, `GET /api/bytecode/selector/<sel>`, `GET /api/bytecode/stats`, `POST /api/bytecode/backfill` | |
-| CLI | `bytecode backfill`, `bytecode show`, `bytecode similar`, `bytecode selector`, `bytecode stats` | group "Bytecode" |
-| Migrations | `140-bytecode-tables`, `141-bytecode-proxy-target-index`, `142-bytecode-no-proxy-shell-features` | tables `bytecode_*`; 142 drops `code:*` rows written for minimal-proxy shells |
-| Web | drawer section `bytecode` (order 25), search field `bytecode:conditions`, row badge `bytecode:compiler` | |
+| Routes | `GET /api/bytecode/<chain>/<address>`, `GET /api/bytecode/selector/<sel>`, `GET /api/bytecode/stats`, `POST /api/bytecode/backfill`, `GET /api/bytecode/<chain>/<address>/disasm`, `GET /api/bytecode/<chain>/<address>/decompile` | |
+| CLI | `bytecode backfill`, `bytecode show`, `bytecode similar`, `bytecode selector`, `bytecode stats`, `bytecode disasm`, `bytecode decompile` | group "Bytecode" |
+| Native tool | `evm -d` of wjmelements/evm, `vendor/evm/bin/evm` (`npm run evm:build`) or `BLAST_EVM_BIN` | the disassembler, run fenced; the TypeScript port where it is not built or fails ("Disassembler: wjmelements/evm") |
+| Health check | `bytecode:disassembler` | a line of the ops doctor: which disassembler runs (ok, skip when none is built, warn when one does not answer or is of another commit) |
+| Migrations | `140-bytecode-tables`, `141-bytecode-proxy-target-index`, `142-bytecode-no-proxy-shell-features`, `143-bytecode-decompiled` | tables `bytecode_*`; 142 drops `code:*` rows written for minimal-proxy shells; 143 adds the decompiler's cache and the event-name cache |
+| Web | drawer section `bytecode` (order 25) with its Code panel, search field `bytecode:conditions`, row badges `bytecode:compiler` and `bytecode:decompiled` | |
 
 ## The analysis (one per distinct code)
 
@@ -243,8 +257,10 @@ the shared codes of the clone families are analyzed, thousands can be left to ch
 |---|---|
 | `GET /api/bytecode/<chain>/<address>[?lookup=1][&fetch=0]` | `{chainId, chain, address, indexed, verified, name, analyzed, fetchedNow, check: {status, checkedAt, block, indexedHash, source, error}, implementation, coverage: {complete, unanalyzed, pending, analyzedCodes, byChain: {"<chainId>": {pending, unanalyzed, unchecked, stale}}} (similar code among unanalyzed contracts is not in `similar`), code: {codeHash, size, analyzedAt, analyzerVersion, current, family, dispatch, proxy, metadata: {compiler, version, hashKind, hash, experimental, offset, format}, verifiedCompiler, agreement: agree\|mismatch\|no-metadata\|no-version\|unverified, compiler: {compiler, version, source, similarity?, from?}, inferred, flags, selectors: [{selector, names, source, codes}], identical, similar: [10 × {codeHash, similarity, exact, chainId, address, name, verified, deployments, compiler}]}, lookup}`. Code not analyzed yet is fetched (one `eth_getCode`) unless `fetch=0`. For an address that is not indexed, fetching (and storing its analysis) needs the admin token when one is set (403 otherwise: index it first), so callers cannot grow the database with arbitrary contracts. 404 for an unknown chain or an address with no code that is not indexed. 60/min. |
 | `GET /api/bytecode/selector/<0x + 8 hex>[?chain=C][&limit=N]` | `{selector, names, source, codes, contracts, direct, clones, proxies, verified, byChain, valuation, top: [{chainId, address, name, verified, language, compilerVersion, codeHash, match: direct\|clone\|proxy, implementation, valueUsd, valuedAt}]}`. Every deployment a `{selectors: [sel]}` query would list: contracts whose own code has the selector (indexed code hash, or the code the backfill found), minimal proxies of those the index never linked, and the clones and proxies the index links to any of them (one level, as the engine expands), where factory pools keep most of the value. `codeHash` is the code that has the selector (a clone's: its implementation's). Top 50 (max 200), ranked by the newest stored valuation of each contract through the core's `storedValuation` (value at risk: the larger of held and issued value, valuation adapters included), stated per row with its block (`valuedAt`); nothing is valued by this route; never-valued rows have `null`; then verified first. 30/min. |
-| `GET /api/bytecode/stats` | analyzer version, codes (with metadata, signatures, proxies, stale, inferred), distinct selectors, cached signature names, address checks per chain and status, pending per chain |
+| `GET /api/bytecode/stats` | analyzer version, codes (with metadata, signatures, proxies, stale, inferred), distinct selectors, cached signature names, address checks per chain and status, pending per chain, and `disassembler`: `{engine: native\|port, available, via: env\|vendor\|null, commit, pinned, problem}` (which disassembler runs; no local path). `bytecode stats` prints the same |
 | `POST /api/bytecode/backfill` | body `{chainId?, limit?, force?}`; 202 `{id, deduped: false}`, 200 when a backfill is already queued or running, 400 on bad params. A write route (admin token when one is set). 10/min. |
+| `GET /api/bytecode/<chain>/<address>/disasm[?format=evm\|listing]` | the stored code as assembly, `text/plain` (see "Code: disassembly and decompiler"). 30/min. |
+| `GET /api/bytecode/<chain>/<address>/decompile[?lookup=1][&timeout=30000]` | the stored code decompiled, JSON (see "Code: disassembly and decompiler"). 20/min. |
 
 Every route has `describe` and `summary`, and JSON Schemas for params, query, body and response.
 
@@ -267,6 +283,193 @@ refusals repeat) has passed. A returned name is kept only if it is a canonical s
 (names are attacker-submitted text); names are cached forever, "nothing known" for a day, failures not at all. Names are
 labelled with where they came from: `sourcify-4byte` for the default host, the host name for another
 (`api.openchain.xyz`); names stored before say `openchain`.
+
+## Disassembler: wjmelements/evm
+
+The bytecode feature's disassembler is `evm -d` of [wjmelements/evm](https://github.com/wjmelements/evm), William
+Morriss's EVM toolkit in C (an assembler, this disassembler, an interpreter); he is a core contributor to Ethereum.
+It prints "function syntax" assembly that its own assembler reads back: `33ff` is `SELFDESTRUCT(CALLER)`, and each
+opcode takes the statements before it as its arguments when there are enough (`JUMPI(0x0010,ISZERO(DUP1))`). The
+tool is public domain under the Unlicense
+([LICENSE](https://github.com/wjmelements/evm/blob/4c832fe5b45e13eb2f978ffa5c6822b2a2e03057/LICENSE) at the pinned
+commit): nothing is owed, and it is credited here anyway.
+
+**Native first, the port as the fallback.** `src/features/bytecode/evm-native.ts` runs the real binary wherever it is
+built and answers the probe; everywhere else (no C compiler, a failed run) the TypeScript port, `evmAsm` in
+`disasm.ts` (a byte-exact port of `evm -d`, also the oracle the differential test compares with), answers instead.
+A caller passes the port in:
+
+```ts
+import { disasmEvm } from './evm-native.ts';
+import { evmAsm } from './disasm.ts';
+
+const r = await disasmEvm(code, evmAsm);       // { text, via: 'native' | 'port', warning? }
+// r.warning: "wjmelements/evm not used: <why>; disassembled by the TypeScript port"
+```
+
+`disasmEvm(codeHex, fallback, opts?)` takes hex with or without `0x`; input that is not hex, has an odd number of
+digits or is over 49,152 bytes (the initcode limit, EIP-3860) is a 400 (`httpError`) before anything runs. The
+fallback gets the same input the tool would (lower-case hex without `0x`). A tool failure never throws: it is the
+warning.
+
+**The pin.** wjmelements/evm `4c832fe5b45e13eb2f978ffa5c6822b2a2e03057` (2026-10-30, upstream HEAD on 2026-11-26, a
+commit GitHub shows as verified (signed): "fix(disassemble): preserve leading zeroes in push constants"), in
+`scripts/build-evm.sh` and `EVM_COMMIT` in `evm-native.ts` (a test checks that they agree). `bin/evm` links
+libsecp256k1 for the ECRECOVER precompile; the evm tree pins it as a submodule, bitcoin-core/secp256k1
+`6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d` (2026-08-03, "release: prepare for 0.8.0"), pinned by the script too.
+
+**Building it.** `npm run evm:build` (`sh scripts/build-evm.sh`, POSIX sh, `set -eu`; `npm run evm:build -- --force`
+fetches and builds again even when the installed build is current). Installs never build it (npm runs with
+`--ignore-scripts`): only this command does. It needs git, make, a C compiler (gcc, else cc; or `CC`), ar, perl and
+bash, and network to github.com for two fetches:
+
+1. `git fetch --depth 1` of the exact evm commit into a fresh directory next to `vendor/evm`, and a stop with an error
+   unless `HEAD` is that sha; then the same for the secp256k1 commit, after checking that the evm tree's gitlink is
+   the one pinned.
+2. libsecp256k1 compiled straight from the three sources its own build compiles, with the recovery module and the
+   table sizes its configure defaults to (no autotools needed), and `make bin/evm` with `SECP256K1=` naming that
+   archive and `MAKES=.make/bin/evm.d` (the Makefile otherwise generates dependency files for every program and test,
+   and those for `dio` and the websocket client need libcurl's headers; `bin/evm` needs neither).
+3. The new binary must answer the probe. Then it is installed alone: the new `vendor/evm` holds `bin/evm` (mode
+   0755) and `.blast-commit` (the sha), nothing else. The checkout it was built in (the sources, `.git`, the secp256k1
+   tree, the objects, a macOS `bin/evm.dSYM`, upstream's own docs and its `CLAUDE.md`, which a coding agent reading
+   files under `vendor/evm` would load as instructions) is deleted first, and the installed copy must answer the probe
+   again without it: the binary needs nothing from its build tree at runtime (libsecp256k1 is linked in statically
+   and the Makefile adds no shared library: `otool -L` lists only `libSystem` on macOS; on Linux that leaves the C
+   library). That directory then
+   replaces `vendor/evm`. A failed build, at any step, leaves the previous one in place (the script says so) and
+   nothing next to it.
+
+Run again, it is a no-op (0.01 s here: one probe) while `.blast-commit` is the pin, `bin/evm` answers the probe and
+`vendor/evm` holds nothing else; there is no checkout left to ask for its `HEAD`. A current build made before the
+checkout was pruned (the whole tree, with the pinned stamp and a binary that answers) is pruned without a fetch: its
+binary is installed alone as above. What a run killed outright (SIGKILL, a power cut) leaves next to `vendor/evm`
+(`vendor/.evm-build.*`, which holds a checkout, and `vendor/.evm-old.*`, which holds the previous build when the run
+stopped in the middle of the swap) is removed by the next run of the script, before its no-op check, so an up-to-date
+run clears it too; a previous build with nothing in `vendor/evm`'s place is put back first. A run names those
+directories after its pid (`.evm-build.<pid>.XXXXXX`), so another run never removes those of a run still going; a
+leftover that cannot be removed (a root-owned one of a killed `sudo` run) is reported and left. On the Mac this was
+written on (arm64, Apple clang 21, GNU make 3.81) a whole build takes about 7 s. `vendor/` is in `.gitignore` and
+`.dockerignore`.
+
+**Moving the pin.** `EVM_COMMIT` in the script and in `evm-native.ts`, `SECP_COMMIT` to the gitlink of the new tree
+(the build stops with both values when they differ); then build, and regenerate the expected outputs (**Regenerating
+`codes.json`**):
+
+```bash
+npm run evm:build
+node --disable-warning=ExperimentalWarning scripts/evm-fixtures.ts <copy of an index .sqlite> [<out.json>]
+node --disable-warning=ExperimentalWarning --test test/evm-native.test.ts
+```
+
+**Regenerating `codes.json`.** `scripts/evm-fixtures.ts` writes `test/fixtures/evm-native/codes.json` (or
+`<out.json>`) with the pinned vendor build, whatever `BLAST_EVM_BIN` says, and refuses to run when that build is
+missing or of another commit. It reads the ten Ethereum codes `test/bytecode.test.ts` checks (one per dispatcher
+generation) from the index copy it is given, read-only (`bytecode_code` and `blobs`, each checked against its code
+hash): a copy whose bytecode analysis holds them (run `bytecode backfill` on it with `BLAST_DB=<the copy>` if it does
+not). It needs nothing else: never `data/` (a path inside it is refused: copy the index first), no `BLAST_DB`. The
+synthetic codes are assembled by the script. Each code is disassembled four times through `disasmEvm`; it is kept when
+the four outputs agree and no line is a statement the pinned tool can leave without its NUL (a bare hex constant of 7,
+11, ..., 31 bytes; a statement of 30, 60, 120, ... characters), so its expected output is the same on every allocator;
+the script lists the codes it leaves out, and why. The `about` text gives the counts it kept. Review the diff: an
+expected output that changed is the new tool's change. Run twice on the same build and copy, it writes the same bytes.
+At the pin above it keeps 5 of the 10 mainnet codes (four print stray heap bytes on macOS, one has statements of 30
+characters) and all 25 synthetic ones.
+
+**Where it runs from.** `BLAST_EVM_BIN` (an absolute path, or one relative to the repo root), else
+`vendor/evm/bin/evm`. It is never looked up on PATH: go-ethereum ships another program called `evm`. The Docker
+image builds it in a stage of its own (`evm`, `node:24-slim` with build-essential and git) and copies what the script
+keeps: the binary, owned by root with mode 0755, to `/usr/local/libexec/blast-radius/evm/bin/evm`, named in
+`BLAST_EVM_BIN`, and its `.blast-commit` (0644) two directories up, to `/usr/local/libexec/blast-radius/evm/`, where
+the status reads the commit, so `GET /api/bytecode/stats`, `bytecode stats` and the doctor name it in the image too.
+CI's docker job checks the owner, the mode, the probe, that the stamp is the script's pin, and that no compiler came
+along. CI's test job runs `npm run evm:build` before the tests, so the tests below run against the real tool there.
+
+**Guardrails.** Bytecode is attacker-chosen, so the tool runs as any external tool fed such input should:
+
+| Guard | What |
+|---|---|
+| Which binary | `BLAST_EVM_BIN` or the vendor build, never PATH; it must be a regular, executable file |
+| The probe | `33ff` on stdin must print exactly `SELFDESTRUCT(CALLER)` and a newline, with status 0 (go-ethereum's `evm`, say, does not). Asked once per binary (path, inode, size, times) and cached: an answer for as long as the file is the same, a failure for a minute |
+| No shell | `execFile(bin, ['-d'])`: the code goes to stdin, never into argv, and only after the input check, so a shell metacharacter can neither be passed nor matter |
+| Time | `BLAST_EVM_TIMEOUT_MS` (1-600000, default 2000), then SIGKILL. Real codes take milliseconds: the slowest of 3,742 fuzzed codes (every opcode, random and code-like bytes up to 49,152) took 137 ms. The tool is quadratic in a nested chain, which a hostile code can be: 49,150 nested CALLDATALOAD (the longest name of a one-argument opcode, so the worst such chain), the most it is given, took 4.6 s here (as many ISZERO: 2.7 s here, about 9 s on a loaded machine). The code view never passes more than 24,576 bytes (the most runtime code can hold): as many nested CALLDATALOAD took 1.2 s, 3 to 5 s on a loaded machine (ISZERO: 0.7 s). Such a code holds a run slot 2 s at most, and the port answers; then it is remembered (by the binary and the code, up to 1,000 codes, for an hour) and goes straight to the port, unless a request gives the tool more time than it had. `evmToolStatus()` probes synchronously when nothing is cached, for at most 2 s (the doctor's check probes asynchronously first) |
+| Output size | 16 MB (`maxBuffer`), then the tool is killed |
+| Environment | `PATH` alone: no keys, no tokens; a fresh temporary directory as its working directory, removed after the run. That keeps the keys out of its environment, not out of its reach: it is not sandboxed and runs as the server's user, so it could read the server's environment (`ps -E` on macOS, `/proc/<pid>/environ` on Linux), that user's files (`.env`, the database) and the network. What stands between attacker bytecode and those is the memory safety of `evm -d`: at the pin it reads past its buffers (the bug below), and no write out of bounds was found on its `-d` path |
+| At once | at most 4 runs; at most 8 more wait their turn, none for longer than its time limit (`BLAST_EVM_TIMEOUT_MS`, the probe's wait and the run's together); past either the port answers at once ("every one of its 4 run slots was busy"), and a probe that found no slot is not remembered as a failure. The doctor's probe is not turned away by that count: it waits its turn (with no time limit but the doctor's), so its check never falls back to the synchronous probe. These slots are the tool's own: `BLAST_DECOMPILE_CONCURRENCY` sizes the worker pools (the decompiler's, and the TypeScript disassembler's: the port and the listing), not these |
+| Output | taken only when it passes `evmOutputProblem`: nothing but the characters `evm -d` prints (terminal control characters are refused), well-formed statements (atoms and `NAME(arguments)`, one per line), and exactly the code's tokens (opcode names, PUSH constants, JUMPDEST labels), each as many times as the code holds it. That is a grammar plus a token count, not proof that the text is `evm -d`'s rendering of the code: the same tokens in another order or nesting pass (`ADD(1,2)`, or `2`, `1`, `ADD` on three lines, for `ADD(2,1)`). It is there for the pinned commit's bug (below), whose stray heap bytes are characters the tool never prints or tokens the code does not hold |
+| Paths | none in `problem`, warnings (the disasm route's `X-Disassembler-Note`), the stats route or the doctor's line: they name a failure by its kind and the exit status or signal alone ("it exited with status 1", "it was killed by SIGABRT"), never by what the tool wrote on stderr, which can name a local path in more shapes than a scrub catches. That goes to the local log (the server's, or a CLI's stderr: `bytecode: ... it wrote on stderr: ...`), once per binary and failure, scrubbed: its first 4 KB, with its own path (a loader error or a crash names its argv[0], the absolute path), its working directory and the repo root replaced by `<evm>`, `<cwd>` and `<repo>` where each ends (so a root of `/app` is not the start of `/application`), as given and as resolved; then every other word that holds a slash or a backslash (a library a loader names, a `file:` URL, a relative or a Windows path) by `<path>`, but for one under those three and a URL with a host, which stays whole; before redaction. Words end at spaces, so a path with a space in it loses only its pieces that hold a slash (`/Users/John Smith` becomes `<path> Smith`). Of what the tool printed, they quote only the tokens the output check names (no slash or space in them); a wrong answer to the probe goes to the local log the same way (`bytecode: ... it printed: ...`). `evmToolStatus().path` keeps the path for the CLI |
+
+Every failure (no binary, a probe mismatch, a timeout, a non-zero exit or a signal, too much output, output refused,
+every run slot busy, a code it ran out of time on before) uses the port, with the warning naming why.
+
+**A bug of the pinned commit, and what it costs.** `evm -d` allocates a hex PUSH constant's text with no byte for its
+NUL (`2 * width + 2`), and grows a statement in buffers of 15, 30, 60, ... characters without a NUL once one is full;
+`puts` then prints whatever follows in the heap. It shows for a hex constant printed on its own line when the
+allocator leaves no slack after it (PUSH7, PUSH15, PUSH23, PUSH31 on macOS; PUSH11, PUSH19, PUSH27 on glibc) and,
+depending on stale heap contents, for statements of exactly 30, 60, 120, ... characters. On this Mac it printed stray
+bytes for 4 of the 10 Ethereum mainnet codes in `test/bytecode.test.ts` (the Solidity 0.8.12 code and three Vyper
+0.4.3 ones; for one of them "0x4ec4025a05bdb09f2e0094252dd310" was followed by a space): the output check refused each
+and the port answered. So expect the port's answer, with that warning, for a good share of real codes until upstream
+fixes it (one more byte for the NUL in `disassemblePushHex`, and a NUL kept after a full statement in
+`statement_append`). The port prints those statements alone.
+
+**Status.** `evmToolStatus()` is `{available, path, commit, via: 'env' | 'vendor' | null, problem}` (`via` and `path`
+null when nothing is built or set; `commit` from `.blast-commit` two directories up from the binary, where the build
+and the Docker image put it, null for a binary without one). `GET /api/bytecode/stats` and `bytecode stats` add
+`disassembler` (`evmToolPublicStatus()`: `{engine: native|port, available, via, commit, pinned, problem}`, no path).
+`evmToolSummary()` is one line for people: `wjmelements/evm 4c832fe5b45e (vendor/evm/bin/evm)`, or `the TypeScript
+port of evm -d (wjmelements/evm: not built: run npm run evm:build ...)`.
+
+**The doctor.** The feature registers the health check `bytecode:disassembler` ("Disassembler"; `registerHealthCheck`
+in the core registry, docs/ARCHITECTURE.md section 4), which the ops doctor runs with its local checks, without ops
+importing this feature. Its check is `evmToolCheckAsync()`: the probe asynchronously (the same probe and cache as
+`disasmEvm`'s, so a binary slow to answer never holds the event loop, and the doctor's time limit applies), then
+`evmToolCheck()`, a `HealthResult` (`{status, detail, data}`, data without paths): ok when the pinned build answers;
+skip when none is built or set (the port covers it); warn when `BLAST_EVM_BIN` or the build does not answer the probe,
+or the build is of another commit than the pin.
+
+**In the code view.** `decompile-run.ts` `disasmCode(codeHash, format)` calls `disasmEvm` for the evm view, with
+the port run in a worker (its time limit and run slots) as the fallback, which may be async; the listing is always the
+port's. The tool's time comes first: a wait for one of its run slots and the run, each up to `BLAST_EVM_TIMEOUT_MS`
+(and as long again for the probe on first use), and only then the port's own wait for a run slot and its time limit.
+What the port throws (its 503s, its 500) is thrown on with its status and `Retry-After`, and with why the tool was not
+used added to the message, since that time was spent first. The disasm route sends `X-Disassembler: native|port` and,
+when there is one, the warning as `X-Disassembler-Note` (never `evmToolStatus().path`); `bytecode disasm` prints the
+text on stdout and `disassembled by ${evmToolSummary()}` or the warning on stderr; the Code panel's evm view says under
+the text which one printed it (`evmHint` in `web/features/bytecode/decompiled.js`).
+
+**Tests** (`test/evm-native.test.ts`). Copies of `test/fixtures/evm-native/fake-evm.js` (a node script, mode 0755, in
+a directory whose name holds spaces, `;`, `$(...)`, `&`, `|` and quotes) answer the probe and then misbehave on cue:
+sleep past the time limit, exit 1, print 20 MB, print what the pinned tool prints after an unterminated PUSH7, print
+terminal control characters, die by a signal; a copy named `geth-evm` answers like go-ethereum's `evm`. Each falls
+back with its own warning; the runs show argv `-d` only, `PATH` alone in the environment, a removed temporary working
+directory, this process as the parent (no shell), the probe asked once per binary and again for a rebuilt one, an
+`evm` on PATH never started, and at most 4 runs at once. Inputs with shell metacharacters are 400s that start nothing.
+A copy whose stderr names its own path (started through a symlink too, so it names both), its working directory (as the
+tool sees it: resolved) and the repo root, on the probe (asynchronous and synchronous) and on a run, leaves only its
+exit status in the warnings, `problem`, the public status and the doctor's check, and what it wrote in the log, once per
+binary and failure, with `<evm>`, `<cwd>` and `<repo>` and no path. One whose loader names a library outside those (the
+`dylib` variant) leaves `<path>` for it in the log, and so do 13 other shapes a path comes in (`fe0aNN`, each with an
+exit status of its own: with a space, a `file:` URL, relative, Windows, curly-quoted, bracketed, glued to a word, under
+a name that starts like the repo root's). The run slots: a run gives up its wait at its time limit, a ninth waiting run
+is not queued, a code killed at the limit is not run again (a run of it already waiting included) unless a request gives
+it more time, a probe that found no slot is not kept (the build is probed and runs once one is free), the doctor's probe
+waits past the 8 places without holding the event loop, and what the fallback throws with a status is thrown on with why
+the tool was not used. A copy of `scripts/build-evm.sh` in a repo of its own, with a current `vendor/evm` that still
+holds a checkout (and a killed run's leftovers), prunes it to `bin/evm` and `.blast-commit` without a fetch, then is a
+no-op, one that still removes a killed run's `vendor/.evm-build.*` and `vendor/.evm-old.*` (named after a pid no process
+has, or by an older script without one), leaves those named after a live pid, reports one it cannot remove and goes on,
+and puts back a previous build left in `vendor/.evm-old.*/evm`. When
+`vendor/evm/bin/evm` is built (CI builds it), the real tool must answer the probe and print the pinned output of each
+of the 30 snapshot-like codes in `codes.json` (5 Ethereum mainnet codes from `test/bytecode.test.ts`, 25 synthetic ones
+in the index's shapes: clones, proxies, dispatchers, metadata tails, a blueprint, initcode, every PUSH width, Cancun
+and Osaka opcodes; each printing no statement the tool leaves unterminated, so the output is the same on every
+allocator); otherwise that test is skipped, saying so. A test checks that the counts in the fixture's `about` and
+here are the ones it holds. Where the port exists it is checked against the same outputs. The port written alongside
+matched all 30 on 2026-11-26.
+
+**Settings.** `BLAST_EVM_BIN` (default: `vendor/evm/bin/evm`) and `BLAST_EVM_TIMEOUT_MS` (1-600000 ms, default 2000),
+both in `.env.example`.
 
 ## Web
 
@@ -305,6 +508,477 @@ labelled with where they came from: `sourcify-4byte` for the default host, the h
   selectors box splits text, which threshold to offer) live in `web/features/bytecode/logic.js`, which
   `test/bytecode-web.test.ts` runs under Node together with static checks of the web rules.
 
+## Code: disassembly and decompiler
+
+A responder looking at an unverified copy or a modified fork of a vulnerable contract needs to read what it does: does
+the fork still have the vulnerable function, who can call it, which storage it touches. The drawer's Bytecode section
+has a **Code** panel for that, with three views of the contract's stored runtime code:
+
+| View | What it shows | Made by |
+|---|---|---|
+| **Decompiled** | Dedaub-style pseudo-Solidity: a header comment; the state variables inferred from storage use (`uint256 _totalSupply; // STORAGE[0x2]`, `mapping (address => uint256) _balanceOf; // STORAGE[0x0]`, packed fields with their byte range); the events; one function per selector, named from the signature cache (`function transfer(address varg0, uint256 varg1) public payable { ... }`), with `require(...)`, `revert(...)` with decoded `Error(string)` reasons, `msg.sender`, `msg.value`, storage as `_var` / `_map[key]` (`keccak256(key . slot)` for Solidity, `keccak256(slot . key)` for Vyper HashMaps), `MEM[...]` where memory cannot be explained, `emit`, external calls, `if`/`else`/`while` and return values; internal functions shared by public ones (`function 0x1234(...) private`); and the dispatcher as `__function_selector__`. Control flow it cannot structure is printed as labelled blocks with `goto`, and it says so (a comment in the function, a warning) | `decompile/` |
+| **Disassembly (evm)** | the "function syntax" of the disassembler of [wjmelements/evm](https://github.com/wjmelements/evm) (`evm -d`): each opcode with its arguments nested (`MSTORE(64,128)`, `SELFDESTRUCT(CALLER)`), a PUSH of up to 3 bytes without a leading zero byte in decimal, others in hex at full width, a JUMPDEST as `<pc>:`. Its own assembler reads it back | `evm -d` itself where it is built and answers (`evm-native.ts`), else its port, `disasm.ts` `evmAsm` |
+| **Listing** | one instruction per line: pc in hex, mnemonic, push data, a label before every JUMPDEST, the targets the CFG resolved for each JUMP/JUMPI, `~` on code no path reaches, and the metadata tail as `.data` | `disasm.ts` `listing` |
+
+**Credit.** The evm view is printed by the disassembler of [wjmelements/evm](https://github.com/wjmelements/evm), a C
+toolkit (assembler, disassembler, EVM interpreter) released into the public domain under the
+[Unlicense](https://unlicense.org/): by the tool itself where `npm run evm:build` has built it (a child process under a
+time limit, never looked up on PATH, its output checked; "Disassembler: wjmelements/evm" above), else by its
+TypeScript port, checked byte for byte against the tool's output. The answer says which (below). viem stays the only
+runtime npm dependency. The decompiled view follows the shape of [Dedaub's decompiler](https://app.dedaub.com) output,
+which security people already read every day; it is our own decompiler, and Dedaub's service is never called.
+
+### The three parts
+
+**The disassembler** (`disasm.ts`). `disassemble2` decodes the program proper (instructions up to the compiler
+metadata; a PUSH cut off by the end of the code is zero-padded as the EVM reads it, and flagged). `evmAsm` is the port
+of `evm -d`: every opcode pops `argCount` earlier statements as its arguments (the tool's own tables from
+`include/ops.h`, its names `SHA3`, `ASSERT_0xNN`), statements whose `retCount` is not 1 flush the pending ones one per
+line, a PUSH of up to 3 bytes without a leading zero byte prints in decimal, a JUMPDEST as `<pc>:`, and a string input
+is read as the tool reads stdin (non-hex characters and `0x` skipped, a NUL ends it, an odd last digit pairs with the
+terminator). It was checked against the C tool built from source (commit 4c832fe, 2026-10-30) on 8,876 inputs (143 of
+the tool's own test vectors, 2,632 edge cases, 6,101 real codes): byte for byte the same, but for two C bugs the port
+does not copy (`test/fixtures/evm-disasm/c-bugs.json`): the tool prints heap bytes after a bare PUSH7/15/23/31
+constant (a buffer without its NUL; 2,574 of the real codes show it), and cuts a JUMPDEST label at pc >= 1,000,000 to
+7 characters. `listing` prints the instructions with the targets `cfg.ts` resolved on every JUMP/JUMPI (`?` unresolved,
+`not a JUMPDEST`, `never taken`; past 20,000 targets in all, which crafted code reaches and no stored code comes near,
+a jump with more than 16 says how many), `~` on code no path reaches, and the metadata and immutables tail as `.data`.
+
+**The control-flow graph** (`cfg.ts`, `buildCfg`). Basic blocks, with jump targets resolved by abstract interpretation
+of the stack over constants, sets and strided ranges, through PUSH, DUP, SWAP, exact 256-bit arithmetic, PC, CODESIZE
+and memory at constant offsets; context-sensitive (the code addresses on the stack, and in Vyper 0.1/0.2 return slots,
+key a block's contexts, so an internal function returns to each caller), with Vyper 0.3.10+ sparse and dense jump
+tables, JUMPI edge refinement (solc's try/catch tests a call's flag twice), recursion folding and bounded degradation
+past 512 contexts per block (64 for code that returns through memory). On the 6,101 distinct codes of the index it is
+complete on all within its default budget and resolves every jump in 6,069 (all Solidity, all Vyper 0.3/0.4; the rest
+are Vyper 0.1/0.2, which push a runtime number of items in loops). It was checked for soundness against the C tool's
+interpreter on the 5,776 codes that are not proxies (161M executed steps, 13.4M jumps): no executed pc or edge is
+missing from the graph. Budgets: `maxSteps` (default 2M), a deadline and `MAX_CELLS`, its memory budget (16 M cells of
+kept state; see "How it runs" below); `complete: false` says one of them stopped it.
+
+**The decompiler** (`decompile/`): `code.ts` decodes the program, `ir.ts` holds the values (expression trees with
+EVM-exact folding), `memory.ts` the symbolic memory that answers reads from earlier writes (what makes Vyper and ABI
+encoding readable), `lift.ts` executes a block symbolically, `explore.ts` explores each function per calling context
+(internal calls found the way solc and Vyper make them, each callee summarized once; the dispatcher's selector
+compares, solc's binary search and Vyper's jump-table buckets give the public entries), `functions.ts` picks which
+internal functions print as private ones (called from two places and not tiny, or recursive; the rest are inlined) and
+decides payable and view, `structure.ts` lifts each function again into `require`, `if`/`else`, `while` (or labelled
+blocks with `goto`), `storage.ts` names the storage (mappings, arrays, packed fields, getters, owner checks, EIP-1967
+and ERC-7201 slots, Vyper `@nonreentrant` locks with the functions that take them, and a note when functions hold
+different lock slots: the 2023 Vyper lock bug), and `render.ts` prints. It never throws, and every line of the text
+carries the pc it comes from (`lineMap`).
+
+How the parts meet, and what keeps the result honest:
+
+- **The decompiler on the CFG.** `decompile()` runs `buildCfg` first on a small share of its budget: the CFG's block
+  count is `stats.blocks`, and a jump the decompiler cannot resolve in some context is reported with what the CFG
+  (what the listing shows) resolved it to over every context, in the text and the warnings: `jump target not resolved
+  at 0x3d05 (the listing's analysis resolves it, over every context, to 0x2d4, 0x705, 0xaf2)`. The decompiler resolves
+  jumps itself, per context: it explores more contexts than the CFG keeps, and refines each JUMPI edge as the CFG does
+  (solc's try/catch shape left 53 large solc 0.8.12/0.8.13 contracts with one unresolved jump each before).
+- **The lifting agrees with the exploration.** The walker that prints a function re-runs the blocks the exploration
+  found and looks each one up by its context key; where paths meet, around loops and at a labelled block it keeps what
+  the exploration's joins keep (a return address Vyper 0.1/0.2 saved at a constant offset, even past a write at a
+  symbolic address on one path). Before, 56 codes printed "code here was not explored" where the two disagreed.
+- **Bounded output.** A Vyper 0.1/0.2 loop that pushes a memory frame onto the stack is unrolled by the exploration
+  one context per iteration; printed as nested branches it reached 1,088 levels and 296 MB of text (or a stack
+  overflow), well past the time limit. Branches and loops now nest at most 48 deep (compiled functions
+  stay under 23), past which the function is printed as labelled blocks with `goto`; such a function stops after 30,000
+  statements, and the whole text after 100,000 lines (seven times the longest complete one), each time saying so and
+  marking the result incomplete. The work after the deadline is bounded with it.
+- **Incomplete means incomplete.** `complete: false` with the reason in the text's last line and in `reasons` (the
+  reason for the whole result first, then each function's: `function transfer: more than 6,000 blocks in context`):
+  the deadline, the step budget, a function with more than 6,000 contexts (or whose contexts hold more than 3 M stack
+  items and memory words), a jump it could not resolve, code it did not explore, a text cut short, a stack underflow
+  in its analysis or a stack that grew past 1,024 items in a loop (a compiled contract does neither: the decompiler
+  lost track of the stack, and says so where it happens), an expression nested past 512 levels (crafted code: printed
+  as `?`), or a function the decompiler failed on (that function alone, the others are printed). Labelled blocks with
+  `goto` alone do not make a result incomplete. A function cut short before it was analyzed is a stub that claims
+  nothing: its header reads `public /* not analyzed */`, `analyzed: false`, neither payable nor view; the storage and
+  events sections then say `(not known: 51 of 51 functions were not analyzed)`, or `(not complete: ...)` after what the
+  others use, never `(none)`.
+- **What halts the EVM halts here.** A push past 1,024 stack items is `invalid(); // stack overflow` (a 1,025-push
+  "withdraw" that always reverts never reads as a drain), in a private function too: a call whose callee, with what it
+  calls, could take the caller's stack past the limit is followed into the callee instead of summarized, so each path
+  halts where it overflows (1,000 pushes, then a call to a function that pushes 30, once printed the call and the drain
+  after it as complete code). A recursive function counts one level of its recursion beyond the call (directly or
+  through the functions of its cycle: one that calls itself once more, from 1,000 items deep, once read the same way),
+  and no more: a recursion fixed by constants that goes deeper still is summarized when two of its levels fit on the
+  stack. RETURNDATACOPY of any byte before a call has been made halts
+  (EIP-211); a JUMPI to a byte that is not a JUMPDEST fails the call only when taken, so it reads as
+  `require(!c); // otherwise a jump to 0x1 (not a JUMPDEST) fails the call` and the code after it is shown (it once hid
+  everything behind a 7-byte prefix, marked complete).
+- **Memory copies are copies.** MCOPY of any constant length up to 1,024 bytes copies the known words (a last partial
+  word merged with the bytes it lands on: Vyper 0.4 copies a string as len + 32 bytes), else only its destination
+  becomes unknown and the copy is printed where it happens; and a call with no value to the identity precompile
+  (address 4: how Vyper <= 0.3 copies memory) is that copy, not an external call (it once read as
+  `address(4).transferFrom(...)` next to real calls, made view functions non-view, and in Vyper 0.2 lost the loop
+  counters kept in memory). Other precompiles print by name (`ecrecover(...)`) and change no state.
+- **Storage reads as what it is.** `slot + i` is an array at the slot only when `i` is an index (no keccak hash and no
+  huge offset in it): `keccak256(k . addr) + epoch * 4 + 1` is member 1 of element `epoch` of the struct array a
+  mapping holds (`_m[varg0][varg1].field1`), never `_lock1[...]`. A mapping may sit at a huge slot (Vyper places what
+  follows `Point[10**29]` past it; OpenZeppelin 5 namespaces) and Vyper <= 0.2 hashes a HashMap's struct value once
+  more (`keccak256(keccak256(slot . key)) + k`: `_locked[varg0].field1`). Once every function is read, the arrays are
+  fitted together: a Vyper DynArray (length at k, item i at k + 1 + i, the index checked against the length) reads
+  `_a[i]` and `_a.length`; an array at k + 1 indexed by what the array at k is indexed by is that array, index plus one
+  (`period_timestamp[v0 + 1]`, the + 1 folded into the slot), unless the bounds check right before the access says
+  otherwise: after `v0 = varg1 - 1; require(v0 < 4);` slot 4 + varg1 is `_array5[v0]` (Vyper's `base_coins[i - 1]` at
+  slot 5, once `_coins[varg1 + 1]`); the members of a struct array (slots k .. k + s - 1 with stride s) are one
+  `struct[]`; an index on a mapping or a lock prints as `STORAGE[...]`. Packed fields take the narrowest width they are
+  masked or written with and never overlap (`uint8`, `uint8`, `address` at bytes 0, 1, 2-21), the code's own masks and
+  shifts only: a word read back from memory at another offset (Vyper 0.2 and 0.3 copy a stored word after a 4-byte
+  selector) reads `v >> 32` and `uint32(v) << 224`, which once declared its slot `uint32` + `uint224`.
+- **Printed as it runs.** Where paths meet after a loop, what each exit assigns or must write goes before its `break`
+  (it once came after it: 54% of a sample of stored codes printed unreachable statements). A packed field read before
+  a write of its slot prints as that read (`uint16(v0 >> 8)`), never as the field's name after the write. A word written
+  at an address only one path has is printed on that path. Indices the storage model builds itself (`i + 1`) and words
+  of return data that are not a call's results never get a name without a definition. Memory addresses and storage
+  slots print in hex (`MEM[0x40]`, `MEM[v0 + 0x24]`, `MEM[(v3 << 5) + 0x1e0]`, `STORAGE[0x2]`) and arithmetic in
+  decimal while it is small or round, so the words of one memory layout read alike (`MEM[2720]` once sat next to
+  `MEM[0xac0]`, and `MEM[992]` next to `MEM[0x400]`).
+- **Names.** With names from `signatures.ts`, a public function's header has the signature's parameters, and each
+  calldata word prints as the parameter, or the element of a static array, it is: `add_liquidity(uint256[2] varg0,
+  uint256 varg1)` reads `varg0[0]`, `varg0[1]` and `varg1`. A shared solc ABI decoder (`abi_decode_tuple` printed as a
+  private function, called as `f(msg.data.length, 4)`) gives the header its parameter count and types, and its results
+  that are calldata words print as the parameters: `varg0, varg1 = 0x43af(msg.data.length, 4); // decodes the
+  arguments`. The decoder's own check of an address keeps its cast (`require(varg0 == address(varg0))`). A word the
+  code checks to fit 64 bits and adds to 4, where the arguments start, is the offset of a dynamic parameter and types
+  as `bytes` (solc's `require(varg2 <= 0xffffffffffffffff); v0, v1 = 0x36dd(msg.data.length, varg2 + 4);`); a word
+  only checked against `type(uint64).max` stays `uint256`.
+
+### How it runs
+
+`decompile-run.ts` runs both on **stored code only**: the code the analysis kept for the address (`bytecode_code` and
+its blob, by the detail route's rule: a settled check names the code there, else the index's code hash). Nothing is
+fetched, so these routes write nothing but the caches below.
+
+- **A worker per run.** The decompiler interprets attacker-controlled bytecode and its work grows with the code, so it
+  never runs on the main thread: each run (and each run of the TypeScript disassembler: every listing, which builds a
+  CFG, and the evm view when wjmelements/evm is not used; the tool itself is a child process under its own limit,
+  "Disassembler: wjmelements/evm") gets its own worker thread (`decompile-worker.ts`), as `src/query/regex.ts` does
+  for regexes. The worker is terminated at the hard time limit (`BLAST_DECOMPILE_TIMEOUT_MS`, default 8 s) whatever it
+  is doing (a busy loop or a blocking sleep included) and its heap is capped (`BLAST_DECOMPILE_MEMORY_MB`, default
+  512 MB; past it the run is stopped). Its console output is dropped (the CLI's stdout carries data).
+- **The limit counts the run.** It starts when the worker has loaded its modules and starts the run (it says so), not
+  when the worker is started: loading the decompiler is our own code, not the contract's doing, and on a busy machine
+  it took seconds of an 8 s limit (a run cut short after 1.4 s of decompiling). Loading has a limit of its own, 20 s or
+  the run's time limit when that is longer (30 s for a `?timeout=30000` run); a worker that does not start by then
+  answers 503 ("the server is busy"), and nothing is cached.
+- **Partial results.** The decompiler gets a deadline of its own at 60% of the limit, so a large contract comes back
+  cut short (`complete: false`, `timedOut: true`, `stoppedBy: 'time'`, with what it got to) instead of being killed
+  with nothing; one that used up its step budget (3 M instructions at the default limit, more with more time) says so
+  (`stoppedBy: 'steps'`, `timedOut: false`). A run that gives no answer by the hard limit, runs out of memory
+  (`stoppedBy: 'memory'`, `timedOut: false`: more time would not help it) or crashes is answered with a header that
+  says so and the dispatcher's functions as comments, never with text that could be read as decompiled code
+  (`functions: []`).
+- **Run slots.** At most `BLAST_DECOMPILE_CONCURRENCY` decompiles at once per process (default 2), one more given
+  more time (`?timeout=30000`) in a slot of its own (so such runs never take every decompile slot), and as many
+  disassemblies in a pool of their own (two slow decompiles never hold up the evm view); a request waits for a slot
+  within its time limit, then gets a 503 with `Retry-After: 5` (its message names no server setting). Two requests for
+  the same code at once share one run, the disassembly's included (a decompile shares one with at least its time
+  limit, and one with more time only once that run has its slot), and the assembly texts are kept in memory (32 MB,
+  newest first, none over 8 MB; a listing whose CFG was cut short, for ten minutes), since the CFG of crafted code can
+  take a listing's whole deadline (60% of the limit, as the decompiler's) or its memory budget (16 M cells kept: stack
+  items, memory writes, and the values of the sets and code copies they hold; at most about 250 MB of heap; past it
+  the listing's first line says so, as at the deadline: 2.7 to 12 KB of crafted code once filled the worker's 512 MB
+  first, a 500 on every request). A disassembly stopped at the hard limit all the same is remembered for ten minutes
+  (by code and view, up to 1,000 of them): a request that gives it no more time gets the 503 at once, without a run
+  slot, and one that ran out of memory gets its 500 at once until the server gives a run more
+  (`BLAST_DECOMPILE_MEMORY_MB`). The evm view tries wjmelements/evm first: its runs are child processes with slots of
+  their own, outside this setting (at most 4 at once and 8 waiting, none waiting longer than `BLAST_EVM_TIMEOUT_MS`;
+  past that the evm view goes to the port, in the disassembly pool), and what they print is not kept: a run takes
+  milliseconds, and evm-native.ts remembers the codes it ran out of time on.
+- **A spare worker.** Loading the decompiler's modules takes a fresh worker 0.3-1 s, most of a typical run. So the
+  routes (the drawer's Bytecode section, whose Code panel is opened next, and every code view request) have one spare
+  worker load the decompiler and the disassembler ahead of need; the next run takes it, and a new spare is started
+  after each run. A spare still runs exactly one job and is gone after it, so nothing carries over from one contract
+  to the next; it never keeps a process alive (unreferenced while it waits), goes after two minutes unused, and is used
+  only by a run with the same modules and memory limit. The CLI never starts one.
+- **The cache** (`bytecode_decompiled`, migration 143): one result per (code hash, decompiler version),
+  brotli-compressed JSON. The version is a hash of the decompiler's sources (`decompile/`, `cfg.ts`, `disasm.ts`,
+  `evm.ts`, the analysis it starts from: `analyze.ts`, `selectors.ts`, `metadata.ts`, and the runner and its worker), so
+  any change to them makes every cached result stale without anyone bumping a number; storing a result deletes the rows
+  of other versions. A result is served only when it was made with the same names (`names_hash`: a lookup that names
+  more makes it run again). A result cut short by the clock is reused for ten minutes, and only for a request that gives
+  it no more time than its run had (the route's `?timeout=30000`, the panel's "Try again with more time" and the CLI's
+  `--timeout` ask for more); one that ran out of memory likewise, and only while the server gives a run no more memory
+  (`timed_out` 2, with the memory it had); a crash, or a result whose decompilation failed as a whole (`internal
+  error`), is never cached. A request with no result to reuse shares a run in flight that has at least its time limit
+  (one with more time once that run has its slot). `BLAST_DECOMPILE_CACHE_MB` (default 256) caps the stored bytes,
+  oldest first out; `0` caches nothing.
+- **Names.** The decompiler gets names for the code's function selectors (its dispatcher's, the PUSH4 constants it calls
+  other contracts with, and PUSH32 constants with a selector in their top 4 bytes) and for its event topics (PUSH32
+  constants that look like a hash), from the built-in dictionary and the signature cache (`signatures.ts`), and from a
+  list of 93 common events (ERC-20/721/1155/4626, Ownable, AccessControl, proxies, Uniswap V2/V3, Curve pools and
+  gauges, Safe). Every name is checked against its hash again before the decompiler sees it: a cache row is data too.
+  Nothing goes to the network unless the caller asks (`?lookup=1`, `--lookup`, the panel's "Look up unknown names":
+  the same opt-in as the detail route, since it tells a third party which selectors and events you look at): then the
+  dispatcher's unknown selectors (at most 100, through `signatures.ts`) and the code's unknown topic-like constants (at
+  most 60, `?event=` on the same signature database, `BLAST_SIGNATURE_DB`) are looked up first, with the same manners
+  (the descriptive User-Agent, no redirects, a 10 s deadline, a pause after a 429 or 5xx). Event names are kept in
+  `bytecode_event_signatures` (names forever, "nothing known" for a day, failures not at all).
+- **Limits on input.** Stored code over 24,576 bytes (EIP-170, the largest runtime code a contract can have) is refused
+  with a 413, never disassembled; initcode is not accepted.
+
+### Routes, CLI, settings
+
+| Route | Answer |
+|---|---|
+| `GET /api/bytecode/<chain>/<address>/disasm[?format=evm\|listing]` | `text/plain; charset=utf-8`: `evm` (the default) prints what `evm -d` prints, `listing` the listing. Header `X-Disassembler` says which engine printed it: `native` (wjmelements/evm itself) or `port` (the TypeScript port, which also makes every listing); `X-Disassembler-Note`, when present, says why the tool was not used (not built, a failed probe, a time limit, every one of its run slots busy, output that does not match the code). 404 when the address's code is not stored (not indexed: index it first; not analyzed yet: its Bytecode section fetches it, or the backfill; no code any more: self-destructed), 413 over 24,576 bytes, 503 while every run slot is busy or when the TypeScript disassembler does not finish within its time limit. For the evm view such a 503 (or a 500) comes after the tool's own time (a wait for one of its run slots and the run, each up to `BLAST_EVM_TIMEOUT_MS`, and as long again for the probe on first use: up to 4 s more with the defaults, 6 s on first use), and its message ends with why the tool was not used. 30/min. |
+| `GET /api/bytecode/<chain>/<address>/decompile[?lookup=1][&timeout=30000]` | JSON: the decompiler's `{language, text, functions: [{selector, name, signature?, entry, payable, view, startLine, endLine, kind?, analyzed?}], storage: [{slot, kind, name, type?, offset?, bytes?}], events: [{topic0, name?}], warnings, complete, reasons?, stats: {blocks, ms}, lineMap}` (`lineMap`: per line, the pc range `[first, last]` it comes from, or null; `analyzed: false`: a function cut short before it was analyzed, so its payable and view are not known; `reasons`: why an incomplete result is incomplete) plus `chainId`, `address`, `codeHash`, `version` (the decompiler's), `timedOut`, `stoppedBy?` (`time`, `steps` or `memory`; `steps`: its step budget, which grows with the time limit, so more time can help), `timeoutMs` (the time limit of the run that made the result: more than the request's when a run with more time made it), `cached`, and with `lookup=1` what the lookup did, `lookup: {functions, events: {asked, named, failed}}`. `timeout=30000`: a run with 30 s (the server's own limit when that is longer) for a contract the server's limit cut short, in one run slot of its own when the server's own limit is shorter; the one value taken (400 for any other), so every such request shares the result of one run. 404, 413 and 503 as above. 20/min. |
+
+Both are reads (the API token when the server has one, never the admin token), rate-limited per client like the other
+compute-heavy bytecode routes, and described (`describe`, `summary`, JSON Schemas) for the OpenAPI document the ops
+feature builds (`GET /api/ops/openapi.json`).
+
+```bash
+blast-radius bytecode disasm <address> [--chain C] [--format evm|listing]
+blast-radius bytecode decompile <address> [--chain C] [--lookup] [--json] [--timeout MS]
+```
+
+`bytecode disasm` prints the text on stdout and, for the evm view, which engine printed it on stderr
+(`disassembled by wjmelements/evm 4c832fe5b45e (vendor/evm/bin/evm)`, or the note saying why the port did).
+`bytecode decompile` prints the text on stdout and what it is on stderr, in the panel's words (language, public
+functions + internal ones, the dispatcher being neither; storage variables and events, or "N of M functions not
+analyzed" when the clock cut functions short; complete, or `INCOMPLETE:` and why), then its reasons (the first 10,
+and how many more; the first is in that line when no limit stopped the run) and its warnings (the first 20, and how
+many more); `--json` prints the whole answer. Code that is not stored yet is fetched first (one `eth_getCode`), as
+`bytecode show` does. Text output is terminal-safe (`src/util/term.ts`): control,
+zero-width and bidi characters, which a revert string or a name could carry, are blanked; `--json` escapes them.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BLAST_DECOMPILE_TIMEOUT_MS` | `8000` | hard time limit of one run (1000-120000 ms); the decompiler's own deadline is 60% of it |
+| `BLAST_DECOMPILE_MEMORY_MB` | `512` | the worker's heap (64-4096 MB) |
+| `BLAST_DECOMPILE_CONCURRENCY` | `2` | runs at once per process of each kind (1-8): this many decompiles, as many TypeScript disassemblies in a pool of their own, and one more decompile given more time (`?timeout=30000`) in a slot of its own: up to twice this many plus one worker threads, each with `BLAST_DECOMPILE_MEMORY_MB`, and a spare |
+| `BLAST_DECOMPILE_CACHE_MB` | `256` | the cache's size cap, compressed (0-100000 MB); `0` caches nothing |
+
+The evm view's native tool has two settings of its own, `BLAST_EVM_BIN` and `BLAST_EVM_TIMEOUT_MS` (default 2000), and
+run slots of its own ("Disassembler: wjmelements/evm" above): `BLAST_DECOMPILE_TIMEOUT_MS` and the run slots above
+apply to the evm view only when the TypeScript port prints it.
+
+### In the drawer
+
+- The **Code** panel sits at the end of the Bytecode section, closed; nothing loads until it is opened, and each view
+  loads when its tab is first chosen (with a loading line; the decompiler can take a few seconds on a large contract).
+  The panel remembers its state while the drawer is redrawn (the section's "Look up unknown names" forgets the loaded
+  decompiled text, whose names change).
+- One monospace viewer for the three views: line numbers, colours for keywords, types, numbers, strings, comments,
+  opcodes and labels, **find** (case-insensitive; Enter / Shift+Enter or the arrows step through the matches, a count
+  says where you are; Ctrl/Cmd+F in the viewer goes to it; Escape clears it instead of closing the drawer),
+  **copy** and **download** (`<address>.decompiled.sol`, `<address>.evm`, `<address>.listing.txt`), and in the
+  decompiled view a **Go to function** list, foldable functions (the arrow in the gutter, Collapse all / Expand all,
+  or the arrow keys) and **Show in listing**: select a line (click, or the arrow keys) and press it, or double-click
+  the line, and the Listing opens at the pc the line comes from (the decompiler's own line map when its answer has
+  one, else the entry of the function the line is in), highlighted.
+- **Fast on large contracts**: only the rows in view (plus a margin) are in the page, positioned by a fixed row height,
+  so a 20,000-line view scrolls as fast as a short one; find works on the text, not the page.
+- An **incomplete** result says so above the code, and why: the decompiler's reasons first (the deadline, a function
+  with too many contexts, ...), how many functions were not analyzed (their headers claim nothing), and for a result
+  the clock or the step budget cut short a **Try again with more time** button (the route's `?timeout=30000`) and the
+  CLI command that gives it a minute; when its run had 30 s or more already (the answer's `timeoutMs`), the server
+  gives no more, so only the CLI command is offered. Then its warnings, the first eight and how many more. Functions
+  printed with `goto` are counted among the notes of a complete result.
+- **The place is kept** per view (scroll, selected line, folds, find query) across tab switches and redraws: from a
+  decompiled line to the listing and back lands on that line again. The open view is in the address bar
+  (`#/contract/<chain>/<address>?code=<view>`, written with `history.replaceState`, the app's history state kept), so
+  the page can be shared or reloaded as it is, and a `?code=` typed for the contract on screen opens that view.
+- A failed load is announced (`role="alert"`) with a Try again button; Collapse all / Expand all show only when a
+  function folds.
+- Under the evm view, a line says which engine printed it (the route's `X-Disassembler`): wjmelements/evm itself, or its
+  TypeScript port and why not the tool (`X-Disassembler-Note`); `hintFor` and `evmHint` in `decompiled.js`.
+- **Escaping**: code lines are text nodes only (`textContent`, never markup), the controls around them are built with
+  `html```, and control, zero-width and bidi characters are shown as visible `⟨U+202E⟩` marks (in the copy and the
+  download too), since they could make a line read as other code than it is ("Trojan Source").
+- **Keyboard and screen readers**: the tabs follow the ARIA tabs pattern (arrows, Home, End); the viewer is a labelled
+  listbox whose active line (`aria-activedescendant`, with its position in the whole text) is read as you move; the
+  find count is a polite live region. Mobile widths wrap the toolbar; light and dark themes use the design tokens.
+- **"Decompiled" links**: in the results of a "Find similar" search (a `similarTo` query), every unverified row whose
+  own code is analyzed and has no verified twin gets a small **Decompiled** link (row badge `bytecode:decompiled`); it
+  opens the drawer with the Code panel on the decompiled view. A link to `#/contract/<chain>/<address>?code=decompiled`
+  (or `evm`, `listing`) does the same on a fresh page.
+
+### Limits of the code view
+
+- What the decompiler cannot structure it prints as labelled blocks with `goto`, and says so (a comment in the
+  function and a warning; about 2% of codes have such a function); read the Listing for the exact instructions. Its
+  names are the dictionary's or the signature database's: a selector with several known signatures gets the first, and a
+  name is a claim about a hash, not proof of intent.
+- The jump from a decompiled line to the listing is as precise as the decompiler's line map: without one it lands on
+  the entry of the function the line is in.
+- A result cut short by the time limit is reused for ten minutes; press **Try again with more time** (30 s), or run
+  `bytecode decompile <address> --timeout 60000` for a complete one (the CLI runs in its own process and caches what
+  it gets, for every later request).
+- What the storage model fits together is inferred: a fixed array at k + 1 indexed like the one at k is read as that
+  array (index plus one), which is the same slot but may be another variable of the source when no bounds check right
+  before the access says which; a struct array's first member is the lowest slot the code touches;
+  a Vyper string's words read `.data[i]` with its length word first; a value read from a mapping and used as an index
+  is an index.
+- The decompiler's memory model relies on compiler conventions (in Solidity a constant address below 0x80 never meets
+  a symbolic one; base + k is never below k; a return address saved at a constant offset is never overwritten with
+  data), assumes a call fills its whole output buffer, and infers types that can be wrong (storage is `uint256` unless
+  masked, compared with `msg.sender`, packed or a string getter). Vyper 0.3.10+ passes internal functions' arguments in
+  memory, so private functions read `MEM[0x240]` and their call sites write it. `a && b` short-circuits read as a
+  variable assigned on both sides; no `returns (...)` clause is printed.
+- Vyper 0.1/0.2 code that passes dynamic bytes through the stack in loops is where both analyses stop short: 32 of the
+  6,101 codes keep unresolved jumps in the CFG, and 22 to 27 of 5,920 stored codes come back incomplete from the
+  decompiler (5,893 to 5,898 complete, 99.5 to 99.6%), all Vyper with a linear dispatcher except, on a loaded machine,
+  one with a sparse dispatcher that the time limit cut short (in the last run 15 at the time limit, 9 with a function
+  of more than 6,000 contexts and 1 with code it did not explore; how far such a run gets before the limit depends on
+  the machine's load, and more time does not finish the hardest of them). EIP-5202 blueprints print a two-line note:
+  their initcode is not decompiled.
+- A run given more time than the default gets proportionally more steps (3 M instructions per 8 s): a contract that
+  ran out of steps comes back the same however long it is given otherwise.
+- `evm.ts` (the analysis) does not know CLZ (0x1e, live since Fusaka) while `disasm.ts` and `cfg.ts` do; teaching it
+  changes the analyzer's output and needs an `ANALYZER_VERSION` bump.
+- A spare worker holds the decompiler's modules in memory (tens of MB) for up to two minutes after the last use.
+
+### Measured (on a copy of the Ethereum index: 5,920 stored codes; a machine shared with other jobs)
+
+- **Disassembly**, in process over all 5,920 codes, 0 failures: `evmAsm` 0.45 ms median (p99 2.1 ms, max 10 ms); the
+  listing, whose CFG resolves the jump targets, 5.9 ms median (p90 33 ms, p99 146 ms, max 2.1 s); listings run to
+  17,299 lines (286 KB). Through the route's worker (start, load, run, answer): 71 ms median on a sample, 84 ms median
+  and 356 ms at most on the 40 largest codes.
+- **Decompiling all 5,920 stored codes** in process with the production deadline (4.8 s, the 60% share of 8 s), eight
+  at a time on a machine that other jobs kept busy: 0 errors; 5,889 complete (99.5%); the 31 incomplete are all Vyper
+  with a linear dispatcher (25 at the deadline, 3 with a function too large to print, 2 with a function of more than
+  6,000 contexts, 1 with a jump it could not resolve). 121 codes have a function printed with `goto` (2%). Time per
+  code 82 ms median, p90 331 ms, p99 1.4 s; no answer came more than 0.44 s after the deadline. Texts run to 14,703
+  lines (362 KB; 1,707 lines median), at most 22 levels deep. Before the three parts were fitted together the same run
+  gave 5,774 complete (53 large solc 0.8.12/0.8.13 contracts with an unresolved jump, 56 with code not explored), texts
+  of up to 296 MB nested 1,088 levels deep, and answers up to 13.7 s after the deadline (killed at 8 s with nothing).
+- **After the review fixes** (the same copy; the accuracy reviewer's own scripts on its corpus of 61 codes and a seeded
+  sample of 400 stored ones): statements printed after a `break` or `continue`, 190 in 20 outputs and 2,919 in 216 of
+  the 400 (54%) before, are 0; fixed arrays at consecutive slots (the phantom-array signature) in 1 of the 400, 143
+  before; packed-field reads printed as fresh reads after their slot's write, 8 lines before, 0; variables used and
+  never assigned, 11 before (2 in the sample), 0; functions without a known name whose header has the wrong number of
+  parameters, 43 of 749 (35 with none) before, 10 (3); Solidity argument counts without names 99.8% (93.4%) and the
+  types of their words 99.7% (89.0%: the 120 dynamic parameters once typed `uint256` are `bytes`), Vyper 0.4
+  `Error("...")` reasons decoded 1,135 on 60 codes (15 before, 1,184 left as raw memory writes then, 0 now); view flags
+  of Vyper functions 957 of 957; adjacent lines whose memory addresses print in different bases, 7,083 pairs in 69
+  outputs before, 0. Over all 5,920 stored codes: 0 errors, 5,895 complete (5,889 before; no code went from complete to
+  incomplete); the Vyper 0.2.3 frame-push contract that once printed 53 MB comes back complete in under 0.1 s (its
+  identity-precompile copies read as copies). The decompiler and the CFG run as fast as before: on the same codes in one
+  process, one after the other, 8.67 s against 8.60 s for 300 decompiles and 5.07 s against 4.96 s for 600 CFGs (the
+  same 321,651 blocks). The robustness reviewer's twelve hostile cases (crafted 7 to 24,576-byte codes: bad JUMPIs,
+  1,025 pushes, stack-growing loops in 512 MB, a 7,000-deep expression, EXP and MLOAD over sets in one block) all pass,
+  the 24 KB listing in 36 ms where it once took more than 8 s.
+- **After the check of those fixes** (the same copy): 0 errors, 5,893 to 5,898 complete (99.5 to 99.6%), the same
+  codes as for the code before the check. A sweep of all 5,920 in 8 processes at a load of 20 to 30 gave 5,893, 2
+  fewer than the code before the check on a quieter machine: a5fe04518573 and 3b34556ac16c (a Vyper code with a sparse
+  dispatcher) stopped at the deadline there and complete alone. A paired run in 4 processes, without the 86 blueprints
+  (they print a note and count as complete), each code decompiled by the code before and after the last of these
+  fixes, one after the other, gave 5,895, the same codes for both; run one at a time, 448ba57aa22c, cfc2e36308f8 and
+  d40de96fbc18 finish within the 4.8 s deadline too, but only on a quiet machine. 255 codes no longer declare packed
+  fields that were the memory model's own shifts (removed slots: 210 `uint32` + `uint224` after a 4-byte selector, 60
+  `uint16` + `uint240` after EIP-712's prefix, 19 others; none gained one), 16 read an index checked as `i - 1` at the
+  array it belongs to (Curve's `base_coins`, the gauge controller's `time_type_weight`, Vyper 0.4's swap-and-pop), and 2
+  incomplete Vyper codes (stack-growing loops) follow 5 more calls whose callee could overflow the stack. The robustness
+  check's crafted codes (2 to 9 KB: 1,000 copies of a set of 1,024 jump targets; the same with every target jumping to
+  the whole set again, a million edges; a table of 1,024 code addresses read with CODECOPY, every entry jumping to the
+  whole table) finish or stop at the deadline: their CFGs took 0.06 s, 3.9 s and 2.0 s on a 4.8 s deadline (before:
+  14 s, more than a minute, and 5 to 11 s).
+- **The live check** (a copy of the snapshot with the stored codes, all features loaded, no RPC): `bytecode decompile`
+  on the CRV/ETH pool (Vyper 0.3.0, 22,389 bytes: 65 public and 12 private functions, 44 storage variables including
+  its eight `@nonreentrant` lock slots and the note that they do not exclude each other, 11 events) in 0.49 s from the
+  shell, a verified ERC-20 (solc 0.8.12, 18,427 bytes, 47 public functions) in 0.42 s, a Vyper beacon proxy in 0.22 s,
+  an EIP-1167 clone and a Vyper forwarder in 0.33 s, each about 0.22 s again from the cache (Node's start included);
+  `bytecode disasm` 0.25-0.36 s. The worst Vyper 0.2 codes come back in 2-3.3 s with 160-310 KB of text, incomplete
+  and saying why. In the drawer, a cold decompile of a 21 KB solc contract answered in 126 ms (the spare worker had
+  loaded), a cached one in 27 ms, the listing in 74 ms and the evm view in 20 ms.
+- **The spare worker**: the same 30 codes with a fresh worker each, 377 ms median (p90 951 ms), and with a spare that
+  had loaded the modules, 77 ms median (p90 146 ms); the decompiler's own time is 71 ms median.
+- **The cache**: those 300 results hold 33.9 MB of JSON in 4.2 MB (brotli, about 14 KB a result); a hit answers in
+  3.2 ms median (26 ms at most). Peak RSS of the process with its worker: 346 MB.
+- **The viewer**: the 13,836-line listing of CRV/ETH keeps 86 rows in the page (2,793 elements in the whole page); a
+  PageDown redraw takes 9 ms median (23 ms p95). The Find similar search for an unverified Vyper 0.3.1 pool lists its
+  "Decompiled" links, and one opens the drawer on the decompiled view; at 375 px nothing overflows; zero console
+  messages.
+
+### How to test the code view
+
+```bash
+node --disable-warning=ExperimentalWarning --test test/bytecode-disasm.test.ts test/bytecode-disasm-slow.test.ts \
+  test/bytecode-cfg.test.ts test/bytecode-cfg-deadline.test.ts test/bytecode-decompile.test.ts \
+  test/bytecode-decompile-storage.test.ts test/bytecode-decompile-call-overflow.test.ts \
+  test/bytecode-decompile-not-analyzed.test.ts test/bytecode-decompile-limits.test.ts \
+  test/bytecode-decompile-review.test.ts test/bytecode-decompile-http.test.ts test/bytecode-decompile-slots.test.ts \
+  test/bytecode-code-panel.test.ts test/bytecode-decompile-cli.test.ts
+BLAST_FEATURES=bytecode BLAST_DB=<copy> npm run cli -- bytecode disasm 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511 --format listing
+BLAST_FEATURES=bytecode BLAST_DB=<copy> npm run cli -- bytecode decompile 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511
+```
+
+`test/bytecode-disasm.test.ts` holds `evmAsm` to what the C tool printed: the fixtures in `test/fixtures/evm-disasm/`
+were made by building wjmelements/evm (`make bin/evm`, with a stub secp256k1 so that nothing but local sources was
+compiled) and running `evm -d` on the tool's own test vectors (`tst-vectors.json`), hand-made edge cases
+(`edge-vectors.json`: every opcode alone and with arguments pending, PUSHes cut off, odd digits, whitespace, NUL) and
+the smallest real code of every compiler version, dispatcher and proxy kind (`real.json`, `large.json`); `ops.json`
+is the tool's opcode tables dumped from the compiled C, `c-bugs.json` the two deliberate differences, and
+`cfg-traces.json` jumps the tool's interpreter executed on 47 contracts, which `test/bytecode-cfg.test.ts` requires to
+be CFG edges (with hand-made shapes and `solc-shapes.sol` compiled by solc 0.8.28, legacy, optimized and via-IR).
+`test/bytecode-decompile.test.ts` covers the idioms on hand-made contracts and real codes of solc 0.4 and Vyper
+0.2.15, 0.3.7, 0.3.10 and 0.4 (`test/fixtures/decompile/`, listed in `fixtures.json` with their addresses);
+`test/bytecode-decompile-limits.test.ts` the shapes that broke the parts apart: the try/catch refinement, a return
+address in memory past a symbolic write, a loop that grows the stack (the nesting limit), the CFG's targets for a jump
+the decompiler cannot resolve, static-array parameters, and the real Vyper 0.2.3 contract
+(0xfe83dc9fc5490c8d778331798c6ceceb1707d0dd) whose frame-push loops once printed 53 MB (its identity-precompile copies
+read as copies, it now comes back whole). `test/bytecode-decompile-review.test.ts` pins what the reviews of the code
+view found, each on a hand-made contract or a real one (the Vyper 0.3.1 LP token's string getter and the Vyper 0.2.7
+Fee Distributor's binary search, whose loop exits once printed statements after their `break`): storage (a mapping of
+struct arrays past a huge array, an index plus one, a DynArray, packed widths), a packed field read before its slot's
+write, the shared ABI decoder, the unaligned MCOPY, a word written on one path, the identity precompile, the address
+check's cast, a JUMPI into PUSH data, the stack limit and RETURNDATACOPY, a loop that grows the stack, a 7,000-deep
+expression, the CFG's deadline inside one block (and the listing it cut short), and stubs that claim nothing.
+
+`test/bytecode-cfg-deadline.test.ts` holds the CFG to its budgets on crafted codes of 2-12 KB: a set of 1,024 jump
+targets copied 1,000 times on the stack (each set is worked out once, so the CFG finishes), a million edges between
+deep stacks (the clock is read between the successors of a jump, so the deadline holds), a listing whose jumps have a
+million targets (it says how many each has), and contexts that each keep a deep stack, or sets of 1,024 values on the
+stack, in memory writes and in code copies, which once filled the code view's 512 MB heap (the analysis now stops at
+its memory budget, `MAX_CELLS`, in a worker with that heap). `test/bytecode-disasm-slow.test.ts` checks that a
+listing stopped at the hard time limit is remembered: for ten minutes a repeat that gives it no more time gets the
+503 at once, without a worker or a run slot; one that ran out of the worker's memory gets its 500 at once likewise,
+until the server gives a run more memory. `test/bytecode-decompile-storage.test.ts` pins the storage section on what
+the check of the review fixes found: a whole stored word read back from memory at another offset stays one word, not
+packed fields (also on the Fee Distributor's `recover_balance`, where it is named by its getter), an index checked as
+`i - 1 < 4` just before is element `i - 1` of the array at slot 5, and `keccak256(...) + i * 2 + 1` is not an element
+of an array at slot 1. `test/bytecode-decompile-call-overflow.test.ts` covers the stack limit across a call to a
+summarized private function: a callee that always takes the stack past 1,024 items, by itself or through its
+recursion, leaves the code after the call unreached instead of printed as running; below the limit, or with room for
+its recursion, it is still a call, and a callee that overflows on one path only leaves the other.
+`test/bytecode-decompile-not-analyzed.test.ts` checks that a result cut short before any function was analyzed says
+its storage and events are not known (never "(none)"), and that one cut short after some says its sections are not
+complete.
+
+The tests need no network (fetch is mocked). `test/bytecode-decompile-http.test.ts` covers both routes (text/plain and
+JSON, 400, 404 for every way code can be missing, 413, the API token; which engine printed the evm view:
+`X-Disassembler: native` from a stand-in for wjmelements/evm, `port` with `X-Disassembler-Note` when it has no answer
+(the note gives its exit status, the server's log what it wrote on stderr) or is missing, `port` for every listing, and
+the CLI's stderr line, none for a listing; the port's 503 at its time limit and its 500 after the stand-in failed, with
+why it was not used and no `X-Disassembler`), the cache (hits, two requests sharing one run, names that change, other
+versions, results cut short by the clock, the size cap), the
+worker's limits with stub decompilers loaded in the worker (one that sleeps and one that busy-loops are killed at the
+limit, one that stops at its own deadline gives its partial result, one that throws is shown without its paths and
+never cached, one that runs out of memory is stopped, a busy disassembler too), the spare worker (loaded ahead of
+need, one job, never shared across modules), the run slots' 503, the names (dictionary, calls, events; a cached name
+that does not hash to its selector is dropped) and the opt-in lookup (mocked: what is asked, the User-Agent, no
+redirects, hostile names dropped, a 429), the OpenAPI entries (the disassembly's `text/plain` and its two headers), the
+real decompiler and disassembler on a real Vyper 0.2 contract, the CLI in a child process (byte for byte what
+`disasm.ts` prints, `--json`, terminal-safe output from a hostile cached text), and the browser module: its pure
+helpers under Node (folds, rows, find, the listing index, the jump to a pc, the link rule, deep links, file names, the
+evm view's engine hint, also from mocked answers through `fetchView` and `api()`'s `onHeaders`) and static checks of
+its escaping (hostile names and warnings stay text, code lines are text nodes, no inline handlers or styles, only
+`lib.js` imported, the ARIA roles). `test/bytecode-decompile-slots.test.ts` covers the runs given more time than the
+server's limit: the slot of their own (a decompile with the server's limit still runs while one holds it, and a second
+one is answered busy), and a request that shares a run in flight with at least its time limit, never one with less.
+`test/bytecode-code-panel.test.ts` checks the Code panel: when **Try again with more time** is offered (`statusHtml`
+under Node: not when the run had 30 s already), and statically the wiring that needs a DOM (`openOn`, `savePlace`,
+the re-mount after "Look up unknown names", the `?code=` hashchange, a double-click on a decompiled line opening the
+Listing on its second click, since Chromium sends no `dblclick` once the first click has redrawn the rows).
+`test/bytecode-decompile-cli.test.ts` checks the reasons `bytecode decompile` prints on stderr for an incomplete
+result (the first 10 and how many more, the first in the summary line only when no limit stopped the run): the CLI in
+a child process on a cached result, and `reasonLines` itself.
+
 ## Tables
 
 | Table | Key | Indexes | What |
@@ -314,6 +988,8 @@ labelled with where they came from: `sourcify-4byte` for the default host, the h
 | `bytecode_lsh` | `(key, code_id)` | `(code_id)` | band key (`band * 2^32 + hash`) → codes |
 | `bytecode_addresses` | `(chain_id, address)` | `(code_hash)`, `(chain_id, status)` | what code was seen at an address, when, at which block, status (`ok`, `mismatch`, `nocode` settle it; `empty` = the core handed over no code, `error` = the check failed: both re-checked), the indexed hash when it differs |
 | `bytecode_signatures` | `selector` | | remote names (JSON list; `[]` = nothing known) and when they were fetched |
+| `bytecode_decompiled` | `(code_hash, version)` | `(created_at)` | one decompiled result per code and decompiler version: brotli JSON (`data`, `stored` bytes, `size` before compression), the names it was made with (`names_hash`), `complete`, `timed_out` and the `timeout_ms` it had, run time `ms`, `created_at` |
+| `bytecode_event_signatures` | `topic` | | event names looked up remotely (JSON list; `[]` = nothing known), their source and when |
 
 KV keys: `bytecode:reference-at` (unix seconds of the newest reference code for compiler inference) and
 `bytecode:backfill-lease` (the running backfill: owner, via, pid, startedAt, expires).
@@ -425,6 +1101,10 @@ All in the core now:
 
 ## Limits
 
+- Native disassembly: the pinned wjmelements/evm can print stray heap bytes after a statement it leaves without a NUL
+  (a bare PUSH7/15/23/31 constant on macOS, PUSH11/19/27 on glibc, statements of 30, 60, 120, ... characters); that
+  output is refused and the port answers, with a warning (4 of the 10 mainnet codes in the tests on macOS). See
+  "Disassembler: wjmelements/evm".
 - Compilers: an unverified Vyper ≤ 0.3.3 or 0.3.10+ contract only gets a compiler by inference (≥ 90% similar to
   known code), which can be off by a neighboring version (0.2.15 and 0.2.16 produce near-identical code); evidence and
   the badge say "inferred". Solidity before 0.5.9 names no version.
@@ -450,6 +1130,8 @@ All in the core now:
 ```bash
 npx tsc --noEmit -p .          # typecheck
 node --disable-warning=ExperimentalWarning --test test/bytecode*.test.ts
+npm run evm:build              # the native disassembler (wjmelements/evm), so its tests run against the real tool
+node --disable-warning=ExperimentalWarning --test test/evm-native.test.ts
 BLAST_FEATURES=bytecode BLAST_DB=<copy> npm run cli -- bytecode backfill
 BLAST_FEATURES=bytecode BLAST_DB=<copy> npm run cli -- bytecode show 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511
 BLAST_FEATURES=bytecode BLAST_DB=<copy> npm run cli -- query --where '{"similarTo": "0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511", "similarity": 0.5}' --no-value

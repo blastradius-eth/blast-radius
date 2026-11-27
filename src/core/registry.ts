@@ -13,6 +13,7 @@
  *   migrations             src/db/migrations.ts (applied by openDb, in id order)
  *   jobs                   src/core/jobs.ts (background job runner, /api/jobs)
  *   services, schedules    src/core/services.ts (started by the server only, stopped on shutdown or when disabled)
+ *   healthChecks           src/features/ops/doctor.ts (the ops doctor runs each as a line of its report)
  *
  * Every registration remembers its owner ('core' or 'feature:<name>'), so a feature that fails while loading (or
  * whose migration fails) is removed as a whole. Duplicate ids, names, keys and types throw.
@@ -143,7 +144,10 @@ export type Route = {
   query?: JsonSchema;
   /** Added: JSON Schema of the request body. */
   body?: JsonSchema;
-  /** Added: JSON Schema of a successful response. */
+  /**
+   * Added: JSON Schema of a successful response. An answer other than JSON gives its `contentMediaType`, and
+   * `'x-headers': {name: {description, enum?}}` lists the headers the route adds to it (the OpenAPI document shows both).
+   */
   response?: JsonSchema;
 };
 
@@ -550,6 +554,32 @@ export type Schedule = {
   runAtStart?: boolean;
 };
 
+/* ---------------------------------------------------------- health checks */
+
+export type HealthStatus = 'ok' | 'warn' | 'fail' | 'skip';
+
+/**
+ * A health check's answer: one line of the ops doctor. `detail` is a sentence for people (the doctor redacts it, puts
+ * it on one line and keeps the first 1,000 characters); `data` is a JSON object for scripts (its strings are redacted
+ * too), counts and measurements only: never secrets, never local paths (the report goes to HTTP clients).
+ */
+export type HealthResult = { status: HealthStatus; detail: string; data?: Record<string, unknown> };
+
+/**
+ * A line a feature adds to the ops doctor (`ops doctor`, POST /api/ops/doctor) without the ops feature importing it.
+ * The doctor runs every registered check alongside its own, each through its run() wrapper (a throw or a rejected
+ * promise is a `fail` line with the error's message; the time taken is measured) and within its per-check time limit
+ * (DoctorOptions.timeoutMs, default 15 s; past it the line is a `fail`). A feature's ids are `<feature name>:<what>`.
+ * The doctor runs when a person asks for it, so a check may do a little real work (probe a tool, ask a local file),
+ * never much: an answer that can block the event loop belongs behind a promise.
+ */
+export type HealthCheck = {
+  id: string;
+  /** The doctor's label for the line (at most 60 characters). */
+  label: string;
+  check: () => HealthResult | Promise<HealthResult>;
+};
+
 /* ----------------------------------------------------------- the registry */
 
 type Kind =
@@ -565,7 +595,8 @@ type Kind =
   | 'jobs'
   | 'services'
   | 'schedules'
-  | 'priceSources';
+  | 'priceSources'
+  | 'healthChecks';
 
 const store: { [K in Kind]: object[] } = {
   routes: [],
@@ -581,6 +612,7 @@ const store: { [K in Kind]: object[] } = {
   services: [],
   schedules: [],
   priceSources: [],
+  healthChecks: [],
 };
 
 const owners = new WeakMap<object, string>();
@@ -858,6 +890,19 @@ export function registerPriceSource(p: PriceSource): void {
   add('priceSources', p, p.id, `price source "${p.id}"`);
 }
 
+export function registerHealthCheck(h: HealthCheck): void {
+  if (!h || !isId(h.id)) fail('health check needs an id (letters, digits, : . _ -)');
+  if (typeof h.label !== 'string' || !h.label.trim() || h.label.length > 60) fail(`health check ${h.id} needs a label of 1-60 characters`);
+  if (!isFn(h.check)) fail(`health check ${h.id} needs a check function`);
+  if (currentOwner !== 'core') {
+    // A feature's live under its own name: never another feature's, nor one of the doctor's plain ids (env, sqlite,
+    // ...). Only a feature named rpc or blockscout could take one of its per-chain ids; the doctor lists that apart.
+    const ns = featureName(currentOwner);
+    if (!h.id.startsWith(`${ns}:`) || h.id.length === ns.length + 1) fail(`health check ${h.id}: a feature's health check ids are "${ns}:<name>"`);
+  }
+  add('healthChecks', h, h.id, `health check "${h.id}"`);
+}
+
 /* getters: copies, so callers cannot change the registry by mutating the array */
 
 const bySeq = (a: object, b: object) => (seq.get(a) ?? 0) - (seq.get(b) ?? 0);
@@ -878,6 +923,8 @@ export const jobs = (): Job[] => (store.jobs as Job[]).slice().sort(bySeq);
 export const services = (): Service[] => (store.services as Service[]).slice().sort(bySeq);
 export const schedules = (): Schedule[] => (store.schedules as Schedule[]).slice().sort(bySeq);
 export const priceSources = (): PriceSource[] => (store.priceSources as PriceSource[]).slice().sort(bySeq);
+/** In registration order: the order of their lines in the doctor. */
+export const healthChecks = (): HealthCheck[] => (store.healthChecks as HealthCheck[]).slice().sort(bySeq);
 
 /* ownership: used by the feature loader and the migration runner */
 

@@ -934,7 +934,8 @@ function renderDoctor({ state, panel, token, signal }) {
         Checks that this install can do its job: Node version, which keys are set (counts only, never values), the RPC of every chain (chain id, head block,
         latency, archive access), Blockscout (the route each chain takes, plan limits and the PRO API credits left), DefiLlama, Sourcify (the client's state:
         breaker, daily budgets, User-Agent contact), SQLite integrity, migrations, write-ahead log, disk space, the data directory (writable for exports),
-        stuck jobs, unfinished background work and features. It needs the admin token when the server sets one. The same report is
+        stuck jobs, unfinished background work and features. Loaded features add their own checks (the bytecode feature: which
+        disassembler runs). It needs the admin token when the server sets one. The same report is
         <code>npm run cli -- ops doctor</code>.
       </p>
       <div class="row-actions">

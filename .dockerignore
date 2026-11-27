@@ -7,6 +7,8 @@
 !docs
 !package.json
 !package-lock.json
+# The script the evm stage runs to build the disassembler (it fetches its own sources).
+!scripts/build-evm.sh
 
 # Never, even inside the allowed folders.
 **/.env
@@ -15,3 +17,5 @@
 **/*.sqlite-wal
 **/*.sqlite-shm
 **/.DS_Store
+# A local build of the disassembler (vendor/evm, for this machine's OS): the image builds its own in the evm stage.
+vendor/

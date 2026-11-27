@@ -45,11 +45,12 @@ Where the core calls the registry:
 | `migrations` | `src/db/migrations.ts` | `openDb()`, and `runMigrations()` for late registration |
 | `jobs` | `src/core/jobs.ts` | `startJob()`, `POST /api/jobs` |
 | `services`, `schedules` | `src/core/services.ts` | started by the server only (once per process), stopped on shutdown or when the feature is disabled |
+| `healthChecks` | `src/features/ops/doctor.ts` (the ops feature's doctor, through the getter) | `ops doctor`, `POST /api/ops/doctor`: one line of the report each |
 
 Rules the registry enforces:
 
 - **Duplicates throw**: route (method + regex), middleware id, command name, condition key and declared condition
-  field, adapter, enricher, analyzer, service and schedule ids, migration id, job type.
+  field, adapter, enricher, analyzer, service, schedule and health check ids, migration id, job type.
 - **Ownership**: every registration records its owner, `core` or `feature:<name>`. If a feature's `index.ts`
   throws while loading, or one of its migrations fails, everything it registered is removed and the feature is
   marked disabled. The core and the other features keep running. `GET /api/features` shows the outcome.
@@ -58,7 +59,8 @@ Rules the registry enforces:
   named after a core endpoint such as `jobs` or `query`), use only the `s`, `u`, `v` and `d` flags, and are stored
   wrapped so they can never match outside that namespace (a top-level `|` or an optional `\/?` cannot escape it);
   feature `POST`/`PUT`/`PATCH`/`DELETE` routes are always writes; feature middleware uses `order >= 100`; feature
-  migration ids are `100-` and up; condition keys and fields may not reuse core query fields.
+  migration ids are `100-` and up; condition keys and fields may not reuse core query fields; a feature's health
+  check ids are `<feature name>:<name>`.
 - **Isolation**: while a feature loads, a registration that comes from another feature's folder (an import of that
   feature's `index.ts`) is refused and fails both. To build on another feature, declare it (below).
 
@@ -230,7 +232,10 @@ registerRoutes([
   `ctx.stream(status, type, headers?)`, which writes the security headers and returns the response to `write()` and
   `end()` (the headers are also preset on `ctx.res`, but CSP and nosniff are only guaranteed through `send`/`stream`).
 - `summary`, `params`, `query`, `body` and `response` (JSON Schema) are documentation: `GET /api/features` returns them
-  with every route, enough to build an OpenAPI description without a hand-written spec.
+  with every route, enough to build an OpenAPI description without a hand-written spec. A route that answers other
+  than JSON says so in `response`, `{type: 'string', contentMediaType: 'text/plain'}`, and the OpenAPI document lists
+  its answer under that media type; `'x-headers': {'X-Name': {description, enum?}}` there lists the headers it adds to
+  the answer.
 - **`ctx.cost`**: a route that spends a shared quota (RPC probes, lookups on a third-party API) asks first, e.g.
   `if (!ctx.cost.take('controls:probes', n, 1000)) throw httpError(429, ...)` or answers from its cache. It is always
   true for exempt callers. Conditions and result enrichers get the query caller's `cost` the same way (`ctx.cost`;
@@ -498,6 +503,45 @@ registerSchedule({ id: 'alerts:scan', job: 'alerts:scan', everyMs: 15 * 60_000, 
   Job dedupe keeps one queued or running job per key. `params` may be a function, called at each tick.
 - Never start timers at module top level.
 
+### registerHealthCheck(check)
+
+```ts
+registerHealthCheck({
+  id: 'alerts:webhook-target',             // <feature name>:<name>
+  label: 'Alert webhooks',                 // the doctor's label for the line (1-60 characters)
+  check: async () => {
+    const pending = countPending();
+    if (!webhookUrl()) return { status: 'skip', detail: 'no webhook configured' };
+    return pending > 100
+      ? { status: 'warn', detail: `${pending} alerts waiting to be sent`, data: { pending } }
+      : { status: 'ok', detail: `${pending} waiting`, data: { pending } };
+  },
+});
+```
+
+A line a feature adds to the ops doctor (`ops doctor`, `POST /api/ops/doctor`) without the ops feature importing it:
+`runDoctor` (`src/features/ops/doctor.ts`) reads `healthChecks()` and runs every registered check with its own local
+checks, in registration order, right after them.
+
+- **The answer** is `HealthResult`: `{status: 'ok' | 'warn' | 'fail' | 'skip', detail, data?}`, synchronous or a promise.
+  `detail` is one line for people (the doctor redacts it, blanks control characters and keeps 1,000 characters);
+  `data` is a JSON object for scripts (its strings redacted too; data that is not one is left out): counts and
+  measurements only, never a secret or a local path, since the report reaches HTTP clients. A status outside the four
+  is a `fail` line ("answered no status").
+- **Contained**: each check runs through the doctor's `run()` wrapper, so a throw or a rejected promise is a `fail` line
+  with the error's message and the other checks run on; the time it took is in `ms`. Each has the doctor's per-check
+  time limit (`DoctorOptions.timeoutMs`, default 15 s, the same as a network check): past it the line is a `fail`
+  ("the <label> check did not answer within 15 s"). A synchronous check that blocks cannot be cut short: put slow work
+  (a subprocess, a file read) behind a promise.
+- **Ids**: a feature's are `<feature name>:<name>`, so they never take another feature's, nor one of the doctor's
+  plain ones (`env`, `sqlite`, ...); one registered check per id. Should one still equal a doctor id (a feature named
+  `rpc` registering `rpc:1`), its line is listed as `registered:<id>`. Removed with its feature when that feature is
+  disabled.
+- **What it may spend**: the doctor runs when a person asks (the CLI, or the admin's POST), so a check may do a little
+  real work (probe a local tool, count rows), never a long or paid one. The bytecode feature registers
+  `bytecode:disassembler` (whether the native wjmelements/evm build answers its probe, or the TypeScript port
+  disassembles: `docs/features/bytecode.md`).
+
 ### registerCodeAnalyzer(analyzer)
 
 ```ts
@@ -743,7 +787,9 @@ The server binds `127.0.0.1` by default and needs no token there. For anything e
   cross-site` / `same-site` (or, from a browser that does not send it, a foreign `Origin`): every POST/PUT/PATCH/DELETE,
   every write route whatever its method (a GET with `write: true` spends or changes something), and every non-public
   `/api` request that is not a top-level navigation (an `<img>` or `fetch()` from another page could make a GET that
-  probes a chain or stores rows; a link to an export still opens). 403.
+  probes a chain or stores rows; a link to an export still opens). Top-level means `Sec-Fetch-Mode: navigate` with
+  `Sec-Fetch-Dest: document`: an `<iframe>`, `<embed>` or `<object>` navigates too, as often as the page likes and out
+  of the user's sight. 403.
   Behind an https reverse proxy set `BLAST_TRUST_PROXY=1`, so the server knows its public origin.
 - **DNS rebinding**: a loopback server, and every server without `BLAST_API_TOKEN` (a container with
   `BLAST_ALLOW_PUBLIC=1` among them: a rebinding page would otherwise get everything), answers only to loopback `Host`
@@ -1062,7 +1108,7 @@ failed to load. A module may import its own helpers from a subfolder (`./watchli
 | Group | Exports |
 |---|---|
 | Markup | `html`, `raw`, `Raw`, `esc`, `setHTML(el, frag)`, `$`, `$$`, `safeUrl(u)`, `applyWidths(root)`, `addStylesheet(href)` |
-| Server | `api(path, {method, body, signal, headers})` (JSON in and out, same-origin cookie), `ApiError` (`status`, `body`), `SIGN_IN_URL` |
+| Server | `api(path, {method, body, signal, headers, onHeaders})` (JSON in and out, a text answer as a string, same-origin cookie; `onHeaders(headers)` gets a successful answer's response `Headers` before it resolves), `ApiError` (`status`, `body`), `SIGN_IN_URL` |
 | Formatting | `usd`, `num`, `short`, `plural(n, one, many)`, `duration(sec)`, `relTime(unixSec)`, `dateTime(unixSec)`, `isAddr` |
 | Chains | `chains()` (GET /api/chains), `chainById`, `chainName`, `chainKey`, `chainBadge(id, {long})`, `explorerUrl(chainId, address)`, `explorerName(chainId)` |
 | UI | `toast(msg, {kind: 'info'\|'ok'\|'error'})`, `showBanner(id, content, {kind, dismissible, force})`, `dismissBanner(id)`, `contactHtml(contact)`, `matchBadge(kind)`, `copyText`, `copyAndToast(text, message)`, `downloadText(name, text, type)`, `csvCell(v)` (formula-safe, the server export's rule), `every(ms, fn)` (returns `stop`, with `stop.poke()`), `setBusy(btn, on)` / `isBusy(btn)` |
@@ -1426,7 +1472,7 @@ Stable for features:
 
 | Module | Use |
 |---|---|
-| `src/core/registry.ts` | every register function and type (including `registerService`, `registerSchedule`), `httpError`, `CANDIDATE_COLUMNS`, `CORE_QUERY_KEYS`, `REQUEST_OPTION_KEYS`, `declaredFields`, the detection lists `CONDITION_HOOKS`, `CONDITION_CTX_FIELDS`, `ENRICHER_CTX_FIELDS`, `ADAPTER_CTX_FIELDS` (`priority` and `cost` included: section 4), `PRICE_SOURCE_CTX_FIELDS`, and `EXEMPT_COST`; `ValuationAdapter.bounded` (section 4); the read-only getters `valuationAdapters()` and `priceSources()` (what a value is measured with: a feature comparing values over time records them) |
+| `src/core/registry.ts` | every register function and type (including `registerService`, `registerSchedule`, `registerHealthCheck` and its `HealthCheck`, `HealthResult`, `HealthStatus`), `httpError`, `CANDIDATE_COLUMNS`, `CORE_QUERY_KEYS`, `REQUEST_OPTION_KEYS`, `declaredFields`, the detection lists `CONDITION_HOOKS`, `CONDITION_CTX_FIELDS`, `ENRICHER_CTX_FIELDS`, `ADAPTER_CTX_FIELDS` (`priority` and `cost` included: section 4), `PRICE_SOURCE_CTX_FIELDS`, and `EXEMPT_COST`; `ValuationAdapter.bounded` (section 4); the read-only getters `valuationAdapters()` and `priceSources()` (what a value is measured with: a feature comparing values over time records them) and `healthChecks()` (what the ops doctor runs) |
 | `src/db/db.ts` | `stmt`, `tx` (nests), `openDb`, `kvGet`/`kvSet`, `getBlob`/`putBlob`, `getContract`, `enqueue`, `now`, `sha256`, `dbFile` (the database's path: a key file kept next to it) |
 | `src/db/migrations.ts` | `addColumnIfMissing`, `runMigrations` |
 | `src/core/jobs.ts` | `startJob`, `submitJob`, `getJob`, `listJobs`, `cancelJob`, `waitForJob`, `jobEvents` |

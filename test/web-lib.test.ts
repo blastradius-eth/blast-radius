@@ -8,8 +8,8 @@ import { REPO, prepareEnv } from './helpers.ts';
 
 // The browser toolkit's DOM-free parts, run in Node: CSV cells and the selected-rows export match the server's export,
 // the module loader attributes registrations to the module in the call stack (a module that timed out cannot register
-// later, and nothing registers after startup), polling can be poked, the drawer opens the right source file, and job
-// log times are shown in local time.
+// later, and nothing registers after startup), api() hands a successful answer's headers to onHeaders (fetch mocked),
+// polling can be poked, the drawer opens the right source file, and job log times are shown in local time.
 const env = prepareEnv({ features: 'none' });
 after(env.cleanup);
 const { csvCell: serverCsvCell, toCsv } = await import('../src/query/engine.ts');
@@ -149,6 +149,27 @@ test('the module loader: late registrations of a timed-out module are refused, a
   lib.loader.done();
   assert.throws(() => lib.registerView({ id: 'latecomer', title: 'Late', render() {} }), /registrations are taken while a module's top-level code runs at startup/);
   assert.ok(!lib.views().some((v: { id: string }) => v.id === 'latecomer'));
+});
+
+test("api(): onHeaders gets a successful answer's response headers (a text answer resolves as a string); an error answer never calls it", async () => {
+  const realFetch = globalThis.fetch;
+  let answer = () => new Response('');
+  globalThis.fetch = (async () => answer()) as typeof fetch;
+  try {
+    answer = () => new Response('ADD(2,1)\n', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'x-disassembler': 'port', 'x-disassembler-note': 'wjmelements/evm not used: not built' } });
+    const seen: (string | null)[][] = [];
+    const text = await lib.api('/api/bytecode/1/0x00/disasm', { onHeaders: (h: Headers) => seen.push([h.get('x-disassembler'), h.get('x-disassembler-note')]) });
+    assert.equal(text, 'ADD(2,1)\n');
+    assert.deepEqual(seen, [['port', 'wjmelements/evm not used: not built']]);
+    answer = () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    assert.deepEqual(await lib.api('/api/x'), { ok: true }, 'without onHeaders, as before');
+    answer = () => new Response(JSON.stringify({ error: 'The decompiler is busy.' }), { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '5', 'x-disassembler': 'port' } });
+    const calls: unknown[] = [];
+    await assert.rejects(lib.api('/api/x', { onHeaders: (h: Headers) => calls.push(h) }), (e: { status?: number; message?: string }) => e.status === 503 && e.message === 'The decompiler is busy.');
+    assert.deepEqual(calls, [], 'an error answer: no onHeaders');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('every(): poke runs now and restarts the wait (a shorter interval applies at once)', async () => {

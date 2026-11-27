@@ -17,6 +17,8 @@
  *   background   scheduled work that is not finished: the newest run of each registered schedule that said it left
  *                work (`remaining` in its result, see background.ts) or failed
  *   features     loaded and failed features
+ *   <feature>:<name>  the checks features register (registerHealthCheck in src/core/registry.ts; the bytecode feature's
+ *                bytecode:disassembler, say), run with the local ones within the per-check time limit
  *   rpc:<chain>  eth_chainId, head block, latency and archive access, per chain with an RPC configured (keyed, or
  *                its public endpoints per BLAST_PUBLIC_RPC), and how many request items went to public endpoints
  *   etherscan    one cheap call (proxy eth_blockNumber), only when asked: it spends the shared key's budget
@@ -29,7 +31,8 @@
  *                work spent its budget)
  *   defillama    one current price
  *   sourcify     the Sourcify client's own check (src/sources/sourcify.ts sourcifyCheck; state only, no request)
- * Errors are passed through redact(); data holds counts and measurements only, never secrets or paths.
+ * Errors are passed through redact(); data holds counts and measurements only, never secrets or paths (a registered
+ * check's detail and the strings in its data are redacted too).
  */
 import fs from 'node:fs';
 import net from 'node:net';
@@ -38,7 +41,7 @@ import { Worker } from 'node:worker_threads';
 import { config, redact } from '../../config.ts';
 import { chainIds, getChain, type Chain } from '../../chains.ts';
 import { now, openDb, stmt } from '../../db/db.ts';
-import { migrations } from '../../core/registry.ts';
+import { healthChecks, migrations, type HealthCheck } from '../../core/registry.ts';
 import { rpc } from '../../sources/rpc.ts';
 import { etherscan } from '../../sources/etherscan.ts';
 import { BlockscoutError, blockscoutGet, blockscoutKeySet, blockscoutRoute, blockscoutStatus } from '../../sources/blockscout.ts';
@@ -52,7 +55,7 @@ export type DoctorReport = { ok: boolean; generatedAt: string; counts: Record<Ch
 export type DoctorOptions = {
   /** Spend one Etherscan call to check the key. */
   etherscan?: boolean;
-  /** Per network check (default 15 s). */
+  /** Per network check and per registered check (default 15 s). */
   timeoutMs?: number;
   /** quick_check deadline (default 120 s). */
   sqliteTimeoutMs?: number;
@@ -65,9 +68,11 @@ const GiB = 1 << 30;
 const human = (n: number) => (n >= GiB ? `${(n / GiB).toFixed(1)} GiB` : n >= MiB ? `${(n / MiB).toFixed(1)} MiB` : `${(n / 1024).toFixed(0)} KiB`);
 const errText = (e: unknown) => redact(e instanceof Error ? e.message : e).split('\n')[0].slice(0, 300);
 
+const duration = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${Math.round(ms / 1000)} s`);
+
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let t: NodeJS.Timeout;
-  return Promise.race([p, new Promise<T>((_, reject) => (t = setTimeout(() => reject(new Error(`${what} did not answer within ${Math.round(ms / 1000)} s`)), ms)))]).finally(() =>
+  return Promise.race([p, new Promise<T>((_, reject) => (t = setTimeout(() => reject(new Error(`${what} did not answer within ${duration(ms)}`)), ms)))]).finally(() =>
     clearTimeout(t),
   );
 }
@@ -413,6 +418,39 @@ function featuresCheck(): Result {
   };
 }
 
+/* ------------------------------------------------------------------ checks features register */
+
+const STATUSES: readonly CheckStatus[] = ['ok', 'warn', 'fail', 'skip'];
+
+/**
+ * A registered check's answer as a line of the report: a status the report knows (anything else is a fail), the detail
+ * on one line (controls blanked), redacted and cut to 1,000 characters, and the data as JSON with its strings redacted
+ * (data that is not JSON is left out).
+ */
+export function healthLine(answer: unknown): Result {
+  const o = (answer && typeof answer === 'object' ? answer : {}) as { status?: unknown; detail?: unknown; data?: unknown };
+  if (!STATUSES.includes(o.status as CheckStatus))
+    return { status: 'fail', detail: `answered no status (ok, warn, fail or skip)${typeof o.status === 'string' ? `, but "${redact(o.status).slice(0, 40)}"` : ''}` };
+  const detail = redact(typeof o.detail === 'string' ? o.detail : String(o.detail ?? ''))
+    .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .trim()
+    .slice(0, 1000);
+  let data: Record<string, unknown> | undefined;
+  if (o.data && typeof o.data === 'object' && !Array.isArray(o.data)) {
+    try {
+      data = JSON.parse(JSON.stringify(o.data), (_k, v) => (typeof v === 'string' ? redact(v) : v));
+    } catch {
+      data = undefined;
+    }
+  }
+  return { status: o.status as CheckStatus, detail, ...(data ? { data } : {}) };
+}
+
+/** One check a feature registered, within the per-check time limit (a check that blocks the event loop cannot be cut short). */
+async function registeredCheck(h: HealthCheck, timeoutMs: number): Promise<Result> {
+  return healthLine(await withTimeout(Promise.resolve().then(() => h.check()), timeoutMs, `the ${h.label} check`));
+}
+
 /* ------------------------------------------------------------------ network checks */
 
 function indexedOn(chainId: number): number {
@@ -588,6 +626,8 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     run('background', 'Background work', backgroundCheck),
     run('features', 'Features', featuresCheck),
   ];
+  // The checks features register (registerHealthCheck), with the local ones: one line each, in registration order.
+  const registered = healthChecks().map((h) => run(h.id, h.label, () => registeredCheck(h, timeoutMs)));
   const chains = chainIds().map(getChain);
   const network = [
     ...chains.map((c) => run(`rpc:${c.id}`, `RPC ${c.name}`, () => rpcCheck(c, timeoutMs))),
@@ -596,7 +636,11 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     run('defillama', 'DefiLlama', () => defillamaCheck(timeoutMs)),
     run('sourcify', 'Sourcify', () => sourcifyCheck()),
   ];
-  const checks = await Promise.all([...local, ...network]);
+  const checks = await Promise.all([...local, ...registered, ...network]);
+  // Ids stay unique: a registered id that is one of the doctor's own (features' are namespaced, so only a core
+  // registration could be) is listed as registered:<id>.
+  const own = new Set(['blockscout', ...checks.filter((_, i) => i < local.length || i >= local.length + registered.length).map((c) => c.id)]);
+  for (const c of checks.slice(local.length, local.length + registered.length)) if (own.has(c.id)) c.id = `registered:${c.id}`;
   // After the per-chain Blockscout checks, so it shows what they learned (routes, plan refusals, credits).
   const at = checks.findIndex((c) => c.id === 'defillama');
   checks.splice(at < 0 ? checks.length : at, 0, await run('blockscout', 'Blockscout API', blockscoutSummary));

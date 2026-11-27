@@ -273,11 +273,12 @@ const AUTH_HELP =
  * Rejects with an ApiError carrying the server's message: a 401 keeps the server's text (it names /login, and tells an
  * expired session apart; a generic sign-in help is the fallback) and emits 'auth', 403/429 pass the server's reason
  * through, and a network failure says the server cannot be reached. `body` holds the parsed error body, with any
- * machine-readable fields the server added (`partial`, `unfetched`, ...).
+ * machine-readable fields the server added (`partial`, `unfetched`, ...). `onHeaders`, when given, gets the
+ * response's Headers of a successful answer before it resolves.
  *   api('/api/stats')
  *   api('/api/query', { method: 'POST', body: { chains: [1], compiler: '0.3.0' }, signal })
  */
-export async function api(path, { method = 'GET', body, signal, headers = {} } = {}) {
+export async function api(path, { method = 'GET', body, signal, headers = {}, onHeaders } = {}) {
   if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) throw new Error('api(): use a same-origin path that starts with /');
   let r;
   try {
@@ -300,7 +301,10 @@ export async function api(path, { method = 'GET', body, signal, headers = {} } =
     if (e && e.name === 'AbortError') throw e;
     data = null;
   }
-  if (r.ok) return data;
+  if (r.ok) {
+    if (typeof onHeaders === 'function') onHeaders(r.headers);
+    return data;
+  }
   const said = data && typeof data === 'object' && typeof data.error === 'string' ? data.error : typeof data === 'string' && data.length < 300 && !/</.test(data) ? data.trim() : '';
   let message = said || `The server answered HTTP ${r.status}.`;
   if (r.status === 401 && !/admin token/i.test(said)) {

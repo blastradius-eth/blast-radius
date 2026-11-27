@@ -1048,9 +1048,24 @@ export function buildOpenApi(opts: OpenApiOptions = {}): Record<string, unknown>
       }
 
       const ok = String(doc.ok ?? 200);
-      const responseSchema = doc.response ?? (isObj(r.response) ? r.response : undefined);
+      // the headers a route adds to its answer, from its response schema's 'x-headers' ({name: {description, enum?}}):
+      // OpenAPI Header Objects on that answer, and not part of the body's schema
+      const { 'x-headers': xHeaders, ...ownResponse } = isObj(r.response) ? r.response : {};
+      const declaredHeaders = Object.fromEntries(
+        Object.entries(isObj(xHeaders) ? xHeaders : {})
+          .filter((e): e is [string, Schema] => /^[A-Za-z0-9-]{1,64}$/.test(e[0]) && isObj(e[1]))
+          .map(([name, h]) => [name, { ...(typeof h.description === 'string' ? { description: h.description } : {}), schema: { type: 'string', ...(Array.isArray(h.enum) ? { enum: h.enum } : {}) } }]),
+      );
+      const responseSchema = doc.response ?? (isObj(r.response) ? ownResponse : undefined);
+      // a route that answers other than JSON says so in its own response schema (JSON Schema's contentMediaType)
+      const declaredType = isObj(r.response) && typeof r.response.contentMediaType === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(r.response.contentMediaType) ? r.response.contentMediaType : undefined;
       const responses: Record<string, unknown> = {};
-      if (responseSchema || !doc.responses) responses[ok] = { description: 'OK', content: { [doc.responseType ?? 'application/json']: { schema: responseSchema ?? {} } } };
+      if (responseSchema || !doc.responses)
+        responses[ok] = {
+          description: 'OK',
+          content: { [doc.responseType ?? declaredType ?? 'application/json']: { schema: responseSchema ?? {} } },
+          ...(Object.keys(declaredHeaders).length ? { headers: declaredHeaders } : {}),
+        };
       for (const [code, x] of Object.entries(doc.responses ?? {}))
         responses[code] = { description: x.description, ...(x.schema ? { content: { [x.type ?? 'application/json']: { schema: x.schema } } } : {}), ...(x.headers ? { headers: x.headers } : {}) };
       const hasBody = r.method === 'POST' || r.method === 'PUT' || r.method === 'PATCH';

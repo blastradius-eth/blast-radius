@@ -105,4 +105,7 @@ test("the Doctor tab's description names every check the doctor runs (Sourcify a
   };
   assert.deepEqual(ids.filter((id) => !(id in says)), [], 'a check the description does not know yet: add it to the Doctor tab and here');
   for (const id of ids) assert.match(tab, says[id], id);
+  // ... and the checks features register (registerHealthCheck), which the doctor runs too.
+  assert.match(doctorSrc, /\bhealthChecks\(\)/);
+  assert.match(tab, /Loaded features add their own checks \(the bytecode feature: which disassembler runs\)/);
 });

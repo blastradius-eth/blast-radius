@@ -2,13 +2,14 @@
  * ops and bytecode together: the bytecode backlog reaches the doctor and the dataset export. A bytecode:backfill run
  * that leaves contracts unanalyzed says so in its job result (remaining, remainingNote: the background-work convention
  * of docs/features/ops.md), so the doctor warns and an export's manifest and README record it, until a run catches up.
+ * And the feature's health check (bytecode:disassembler) is a line of the doctor's report.
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bootTest, prepareEnv, seedContract } from './helpers.ts';
+import { REPO, bootTest, prepareEnv, seedContract } from './helpers.ts';
 
 const featuresDir = fileURLToPath(new URL('../src/features', import.meta.url));
 const env = prepareEnv({ features: 'ops,bytecode', featuresDir });
@@ -50,6 +51,18 @@ test('both features load', () => {
     loaded.filter((f) => f.ok).map((f) => f.name),
     ['bytecode', 'ops'],
   );
+});
+
+test('the doctor has the bytecode feature\'s line (registerHealthCheck bytecode:disassembler), with the local checks: what evmToolCheck says, no local path', async () => {
+  const native = await import('../src/features/bytecode/evm-native.ts');
+  const r = await doctor.runDoctor({ timeoutMs: 10_000 });
+  const ids = r.checks.map((c) => c.id);
+  assert.equal(ids.indexOf('bytecode:disassembler'), ids.indexOf('features') + 1);
+  const line = byId(r)['bytecode:disassembler'];
+  assert.equal(line.label, 'Disassembler');
+  // ok where vendor/evm/bin/evm is built (CI builds it), skip where nothing is built or set, warn for a bad build
+  assert.deepEqual({ status: line.status, detail: line.detail, data: line.data }, native.evmToolCheck());
+  assert.ok(!JSON.stringify(line).includes(REPO), 'no local path');
 });
 
 test('before any backfill run finished (an upgraded index at server start), the doctor warns from the live count the feature keeps', async () => {

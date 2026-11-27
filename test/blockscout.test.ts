@@ -304,6 +304,7 @@ test('PRO 429: a short x-ratelimit-reset is waited out once; a long one parks th
 
 test('one pacer for api.blockscout.com across every caller (discovery, contacts, holdings)', async () => {
   process.env.BLAST_BLOCKSCOUT_PRO_RPS = '10';
+  const t0 = Date.now();
   const work = [
     bs.listVerified(42161, 'vyper', null, { priority: 'interactive' }),
     contacts.fetchAddressInfo(42161, A, { priority: 'interactive' }),
@@ -320,7 +321,12 @@ test('one pacer for api.blockscout.com across every caller (discovery, contacts,
     .map((c) => c.at)
     .sort((a, b) => a - b);
   assert.equal(times.length, 6);
-  for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 90, `PRO requests ${times[i] - times[i - 1]} ms apart (10/s for the whole process)`);
+  // One pacer for the whole process gives the six requests six slots 100 ms apart, the first no earlier than t0, and
+  // a request is sent at its slot or later: so the i-th is sent at least 100 * i ms after t0 (5 ms for timer and clock
+  // granularity). A timer that fires late on a loaded machine only delays its own request, which shortens the gap to
+  // the next one: hence the bound from t0, not between neighbours. A pacer per caller would send two or three at once.
+  for (let i = 0; i < times.length; i++)
+    assert.ok(times[i] - t0 >= 100 * i - 5, `PRO request ${i + 1} of 6 sent ${times[i] - t0} ms after the start, before its slot at ${100 * i} ms (10/s for the whole process)`);
   assert.ok(pro().every((c) => c.auth === `Bearer ${KEY}`));
   noKeyAnywhere();
 });

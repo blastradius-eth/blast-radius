@@ -43,6 +43,8 @@ Sourcify and public RPC nodes need no key: Blast Radius uses them as fallbacks w
 
 `.env` is in `.gitignore`. Keys are only ever sent to the service they belong to, and every log line and API error passes through a redactor.
 
+Optionally, `npm run evm:build` builds the disassembler of [wjmelements/evm](https://github.com/wjmelements/evm) from a pinned commit into `vendor/evm/`. It fetches two pinned commits from github.com, needs git, make, a C compiler, ar, perl and bash, and takes about ten seconds. Without it, a byte-exact TypeScript port prints the same assembly. The Docker image builds it.
+
 With Docker (the server then needs `BLAST_API_TOKEN` in `.env`, because it listens beyond loopback inside the container):
 
 ```bash
@@ -55,7 +57,7 @@ The core indexes, matches and values. Everything else is a feature: a folder und
 
 | Feature | What it gives a responder | Doc |
 |---|---|---|
-| bytecode | Searches the code itself: function selectors, opcode flags, compiler metadata and MinHash similarity, so unverified copies and modified forks join the list | [bytecode.md](docs/features/bytecode.md) |
+| bytecode | Searches the code itself: function selectors, opcode flags, compiler metadata and MinHash similarity, so unverified copies and modified forks join the list. Reads it too: a Dedaub-style decompiler, and wjmelements/evm's disassembler, in the drawer's Code panel | [bytecode.md](docs/features/bytecode.md) |
 | valuation | Better value at risk: Curve, Uniswap V2 and ERC-4626 adapters, token holdings via Blockscout, and an on-chain DEX price source for tokens DefiLlama does not price, with price provenance on every asset | [valuation.md](docs/features/valuation.md) |
 | contacts | The team behind each contract (manual registry, Blockscout tags, security contact, `security.txt`, deployer), contact routes with provenance, and a notification plan grouped by team | [contacts.md](docs/features/contacts.md) |
 | controls | Who can pause or upgrade each contract (EOA, Safe m/n, timelock, renounced), read from the chain, as a column, a drawer section, a search condition and a triage summary | [controls.md](docs/features/controls.md) |
@@ -75,7 +77,7 @@ The core indexes, matches and values. Everything else is a feature: a folder und
   - source or name regex, function selectors, bytecode similarity, bytecode compiler, control (owner kind, pausable, paused)
 - **Same code as a contract.** Paste one affected address and get identical verified source, byte-identical bytecode, and every clone or proxy of its implementation. Addresses that aren't indexed yet are fetched on demand.
 - **Chains and value at.** Search one chain or all five, and price the list now or at any historical block, for example just before an exploit. A value the RPC could not read is marked incomplete, never counted as zero.
-- **Results.** A ranked table with the evidence for each match, the team and control columns, value concentration, list hash, and CSV or JSON export. Click a row for the contract's features, library versions, source with the matched pattern highlighted, bytecode, value breakdown, contacts, admin and pause, Sourcify's verification, and the cases it is in.
+- **Results.** A ranked table with the evidence for each match, the team and control columns, value concentration, list hash, and CSV or JSON export. Click a row for the contract's features, library versions, source with the matched pattern highlighted, bytecode (decompiled, disassembled or as a listing, even for unverified code), value breakdown, contacts, admin and pause, Sourcify's verification, and the cases it is in.
 - **Work the list.** Create a case, open the notification plan, triage by control, save or watch the search, compare it with an earlier run.
 - **Index, replays, API and data.** The Index page shows each chain's discovery route (Blockscout or Sourcify) and starts ingestion; replays check the tool against real incidents (see below); the API page documents every endpoint and offers the CC0 exports.
 
@@ -99,6 +101,8 @@ npm run cli -- query --chain all --inherits "ERC2771Context|ERC2771ContextUpgrad
 # everything running the same code as one contract, and its unverified look-alikes
 npm run cli -- query --same-code-as 0x4b0e9a7da8bab813efae92a6651019b8bd6c0a29
 npm run cli -- bytecode similar 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511 --min 0.8
+npm run cli -- bytecode decompile 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511   # Dedaub-style pseudo-Solidity
+npm run cli -- bytecode disasm 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511      # wjmelements/evm's evm -d
 npm run cli -- sourcify lookup ethereum 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511
 
 # from list to disclosure
@@ -147,7 +151,7 @@ Everything lives in one SQLite file, `data/blast.sqlite`. Source files are store
 ## Architecture
 
 A small core (chains, index, query engine, valuation, jobs, HTTP API, web shell) with registries that features plug into:
-- on the server: routes, CLI commands, query conditions, valuation adapters, price sources, result enrichers, code and source analyzers, migrations, jobs, services and schedules;
+- on the server: routes, CLI commands, query conditions, valuation adapters, price sources, result enrichers, code and source analyzers, migrations, jobs, services and schedules, and health checks for the ops doctor;
 - in the browser: views, drawer sections, result actions and columns, row and nav badges, and search fields.
 
 The core holds one shared client per outside service (Etherscan, the RPC pools, Blockscout, Sourcify, DefiLlama). Each paces every caller in the process and keeps that service's rules. A feature that fails to load is rolled back and the rest keeps working. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the contract.
@@ -165,7 +169,8 @@ The core holds one shared client per outside service (Etherscan, the RPC pools, 
   - Outbound requests to URLs that come from data or users (`security.txt`, webhooks) go through a fetcher that refuses private and metadata addresses, pins the checked address and re-checks every redirect.
   - A contract's own claims never redirect a team's report.
 - **Nothing is published on your behalf.** The one action that writes to a public database, asking Sourcify to verify an unverified clone by similarity, is off unless `BLAST_SOURCIFY_VERIFY=on`. It is admin-only and asks before it sends.
-- **Minimal dependencies.** The runtime depends only on `viem`. Everything else is Node built-ins, with installs pinned and run with `--ignore-scripts`.
+- **Minimal dependencies.** The runtime's only npm dependency is `viem`; everything else is Node built-ins, with installs pinned and run with `--ignore-scripts`. The one native program, the optional disassembler (below), is built only by `npm run evm:build`, never by an install.
+- **Bytecode is attacker-controlled too.** The decompiler runs in a worker thread under time and memory limits. The optional native disassembler is built from a pinned commit and runs as a child process: no shell, a bare environment, a two-second time limit (a code that reaches it goes to the port for an hour), at most four runs at once, its output checked against the code, and never looked up on PATH. Anything unexpected falls back to the TypeScript port. It is not sandboxed: it runs as the server's user.
 
 ## Open data and API
 
@@ -183,6 +188,7 @@ The core holds one shared client per outside service (Etherscan, the RPC pools, 
   - Positions the adapters do not know (Uniswap V3 LP NFTs, Balancer, lending markets) are missing.
   - DEX prices from thin pools are capped at what their liquidity can absorb, and marked low-confidence.
   - A read the RPC did not answer is marked incomplete, never zero; later runs fill it in.
+- **Decompiled code** is a reading aid, not source. On a copy of the Ethereum index, 5,893 to 5,898 of 5,920 stored codes (99.5 to 99.6%) decompiled completely within the time limit, depending on the machine's load. Control flow it cannot structure is shown as labelled blocks with `goto`, with a comment and a warning that say so (about 2% of codes); what it could not finish (the time limit, a jump it could not resolve) is marked incomplete. The Listing is always exact.
 - **Contacts** come from public sources and are only as current as those. Blockscout lookups on Ethereum and OP Mainnet use the keyless public explorers. On Arbitrum, the free key's 100,000 daily credits (about 5,000 calls, 5 a second) are spent with a reserve kept for interactive use, so long lists take longer.
 - **Next:** EAS attestations for list commitments, SEAL directory contacts, a bulk Solidity index, more valuation adapters.
 
@@ -205,8 +211,9 @@ src/
 web/                     the app shell (plain HTML/CSS/JS, no build); web/features/ holds the feature modules
 docs/                    ARCHITECTURE.md and one doc per feature
 test/                    node:test tests (npm test)
+scripts/                 build-evm.sh (the pinned wjmelements/evm build) and its test-fixture generator
 ```
 
 ## License
 
-MIT for the code. Dataset exports are released under CC0 1.0.
+MIT for the code. Dataset exports are released under CC0 1.0. The optional disassembler, [wjmelements/evm](https://github.com/wjmelements/evm) by William Morriss, is public domain under the Unlicense; it is built from source on your machine, not shipped in this repository. The decompiler's output follows the shape of [Dedaub's](https://app.dedaub.com), which security people already read; it is our own code, and Dedaub's service is never called.

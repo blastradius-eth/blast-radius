@@ -178,8 +178,11 @@ hand-added addresses were left out, and whether the export holds query-derived d
   repeated groups, wildcards outside a capture) is listed under `x-blast-unmapped-routes` with its pattern; every
   operation also carries `x-blast-pattern`, `x-blast-owner` and `x-blast-write`.
 - **Metadata.** The route's `summary` (else `describe`), `params` (array schema: one item per capture group, mapped
-  by the group's index), `query` (object schema: one query parameter per property), `body`, `response` and
-  `public` are used when present. The core endpoints and this feature's have hand-written docs and schemas:
+  by the group's index), `query` (object schema: one query parameter per property), `body`, `response` (its
+  `contentMediaType`, when set, is the answer's media type instead of `application/json`: the bytecode disassembly's
+  `text/plain`, search-ux's `text/csv`; its `x-headers`, `{name: {description, enum?}}`, become the answer's header
+  objects and are left out of the schema) and `public` are used when present. The core endpoints and this feature's
+  have hand-written docs and schemas:
   `Query` (with every registered condition's declared fields, marked `x-blast-condition`), `QueryRequest`,
   `QueryResult` (with `partial`), `ResultRow` (`extras` lists every enricher), `Commitment` (`listHash` over
   `{version, query, chains, blocks, generatedAt, list, partial}`, version 3), `StoredCommitment`, `Job`,
@@ -254,6 +257,7 @@ match the same strict patterns as the server. `web/features/ops.css` uses only t
 | `jobs` | warn for jobs left queued/running with no heartbeat for over 60 s (their process is gone), or running for over 12 h |
 | `background` | scheduled work that is not finished: for every registered schedule, the newest finished jobs of its type; warn when the newest successful run said it left work (`remaining` > 0 in its result, with its `remainingNote`: "bytecode:pending: 18,468 left after its last run (11 min ago): indexed contracts not checked yet: their code:* features are not written yet …"), or the newest run failed (a run the server stop interrupted is not a failure); a failed run does not hide the backlog the last complete run reported: both are said ("… left after its last complete run (11 min ago) …; its newest run failed 2 min ago: …"); ok otherwise, skip without schedules |
 | `features` | fail when a feature failed to load |
+| `<feature>:<name>` | the checks loaded features register (`registerHealthCheck`, `src/core/registry.ts`; docs/ARCHITECTURE.md section 4), right after the local checks, in registration order: the status, detail and data each answers (the detail redacted, one line, at most 1,000 characters; the strings in its data redacted); fail when it throws, rejects, answers no known status or does not answer within the per-check time limit. Ops imports none of them. Today: `bytecode:disassembler` ("Disassembler", the bytecode feature): ok when the pinned wjmelements/evm build (or `BLAST_EVM_BIN`) answers its probe, skip when none is built (the TypeScript port disassembles), warn when one is set or built but does not answer, or is of another commit (docs/features/bytecode.md) |
 | `rpc:<chain>` | one batch (`eth_chainId`, `eth_blockNumber`) plus one archive probe (Multicall3's code just after its deployment block, as a single call: Infura's batch endpoint was seen dropping historical items on some L2s); fail on a wrong chain id, fail on errors when the chain has indexed contracts (warn otherwise), warn without archive state; skip without an RPC |
 | `etherscan` | only with `--etherscan` / `{"etherscan": true}`: one `proxy eth_blockNumber` call with no retries |
 | `blockscout:<chain>` | `/api/v2/stats` through the core's Blockscout client, on the route it takes for the chain right now (the keyless instance, or the PRO API with `BLOCKSCOUT_API_KEY`; about 20 credits a PRO call); ok with the host and route; skip when no route reaches the chain (its public instance challenges API clients and there is no key) or the key's plan lacks it ("Blockscout's free plan no longer includes Base (since 1 Oct 2026; it needs Builder, Business or Pro)"), with no request once the client knows, and with what to do instead: on a chain Sourcify serves, "list it keylessly with: discover sourcify --chain base" (or queue known addresses with `discover addresses`); warn on a refused key, credits used up or a rate limit; fail on an outage (5xx, network, timeout) |
@@ -261,8 +265,9 @@ match the same strict patterns as the server. `web/features/ops.css` uses only t
 | `defillama` | one current price (ETH) |
 | `sourcify` | the Sourcify client's own check (`sourcifyCheck` in `src/sources/sourcify.ts`), from its state only, never a request: skip when `BLAST_SOURCIFY=off`, fail for an unusable `BLAST_SOURCIFY_URL`, warn while its breaker pauses calls, when the daily lookup cap, its 90% background part or its interactive allowance is used up, when the daily listing budget is used up, or when the User-Agent names no contact (`BLAST_SOURCIFY_CONTACT`); the detail gives the base URL, lookups today against the cap, the pace and the User-Agent |
 
-Network checks run in parallel with a 15 s deadline each. Every error text goes through `redact()`; `data` holds
-counts and measurements only, never secrets or paths. The CLI exits 1 when a check fails.
+Network checks and the registered checks run in parallel with a 15 s deadline each (`timeoutMs`). Every error text
+goes through `redact()`; `data` holds counts and measurements only, never secrets or paths. The CLI exits 1 when a
+check fails, a registered one included.
 
 **Why a POST.** The checks spend RPC, Blockscout (PRO API credits, where the PRO API is the route) and DefiLlama calls
 (and, when asked, one Etherscan call). A GET could
@@ -300,7 +305,12 @@ database and exits 1 when the copy fails its check.
   unprivileged `node` user; `BLAST_DATA_DIR=/data` (a volume owned by `node`), `BLAST_DB=/data/blast.sqlite`,
   `HOST=0.0.0.0`, `PORT=8787`, `EXPOSE 8787`; `HEALTHCHECK` with Node's own `fetch` on `/api/health` (no curl in
   the slim image); exec-form `CMD` so `serve` receives SIGTERM and marks its jobs interrupted. The comment explains
-  pinning the base image by digest for reproducible builds.
+  pinning the base image by digest for reproducible builds. A first stage, `evm`, builds the bytecode feature's
+  disassembler (`scripts/build-evm.sh`: wjmelements/evm's `bin/evm` at its pinned commit, with build-essential,
+  ca-certificates and git, which stay in that stage); the final stage adds, after its other layers, the binary
+  (root-owned, 0755, `/usr/local/libexec/blast-radius/evm/bin/evm`), `BLAST_EVM_BIN` naming it, and the commit it was
+  built from (`.blast-commit`, 0644, two directories up, where the app reads it) (docs/features/bytecode.md,
+  "Disassembler: wjmelements/evm").
 - **The token rule.** Inside the container the server listens on `0.0.0.0`, and the core refuses a non-loopback
   bind without `BLAST_API_TOKEN`: set it (32+ random characters; `openssl rand -hex 24`) in `.env`, plus
   `BLAST_ADMIN_TOKEN` for writes. `BLAST_ALLOW_PUBLIC=1` starts it without a token, so everything that can reach the
@@ -308,8 +318,9 @@ database and exits 1 when the copy fails its check.
   the core then answers only to loopback names, IP addresses, its `HOST` and `BLAST_ALLOWED_HOSTS`, which keeps
   DNS-rebinding web pages out (list in `BLAST_ALLOWED_HOSTS` any other name you reach it by). The doctor warns about
   this mode; prefer the token.
-- `.dockerignore`: an allow-list (`*`, then `!src !web !bin !docs !package.json !package-lock.json`), plus
-  `**/.env*` and SQLite files: `.env`, `data/`, `wip/`, `.git` and `node_modules` never enter the build context.
+- `.dockerignore`: an allow-list (`*`, then `!src !web !bin !docs !package.json !package-lock.json`, and
+  `!scripts/build-evm.sh` for the evm stage), plus `**/.env*`, SQLite files and `vendor/` (a local build of the
+  disassembler, for the host's OS): `.env`, `data/`, `wip/`, `.git` and `node_modules` never enter the build context.
 - `docker-compose.yml`: `env_file: .env`, the named volume `blast-data:/data`, port published on the host's
   loopback only (`127.0.0.1:8787:8787`), `init: true`, `read_only: true` with a `/tmp` tmpfs, `cap_drop: [ALL]`,
   `no-new-privileges`, `restart: unless-stopped`.
@@ -317,10 +328,12 @@ database and exits 1 when the copy fails its check.
   superseded runs; `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1, `persist-credentials: false`)
   and `actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1` (v7.1.0), both resolved from their tags with
   `gh api` (lightweight tags pointing at those commits); Node 24 with the npm cache; `npm ci --ignore-scripts`,
-  `npx tsc --noEmit -p .`, `npm test`. A second job builds the image (`docker build --pull`, never pushed) and
-  smoke-tests it: without a token it must print the refusal; with a random token (masked) it must turn healthy
-  through its own HEALTHCHECK, answer `/api/health`, refuse `/api/stats` without the token (401), answer it with the
-  token, and not run as root.
+  `npm run evm:build` (the native disassembler, so its tests run against the real tool), `npx tsc --noEmit -p .`,
+  `npm test`. A second job builds the image (`docker build --pull`, never pushed) and smoke-tests it: without a token
+  it must print the refusal; with a random token (masked) it must turn healthy through its own HEALTHCHECK, answer
+  `/api/health`, refuse `/api/stats` without the token (401), answer it with the token, and not run as root; its
+  disassembler must be root-owned with mode 755 and answer the probe, its `.blast-commit` must be the script's pin,
+  and no compiler, make or git may be in it.
 
 Docker is not installed on the machine this was written on: the Dockerfile, `.dockerignore` and compose file were
 checked by reading (and the YAML files with a YAML parser), not by building. The CI's docker job is the first build.
@@ -412,7 +425,9 @@ node --disable-warning=ExperimentalWarning --test test/ops*.test.ts
   and nothing else; exports with valuations or hand-added addresses stay token-only (not listed, 404, files too).
 - `test/ops-doctor.test.ts`: every check with mocked RPC, Blockscout, DefiLlama and Etherscan (wrong chain id, RPC
   errors on used and unused chains, no archive, failed archive probe, timeouts, stuck jobs, a public bind without
-  a token), the public-bind rules against the core (`MIN_PUBLIC_TOKEN`, `isLoopbackHost` on 19 hosts, `startServer`
+  a token), registered checks (one line per id, in order after the local checks; a throw, a rejection and an unknown
+  status as fail lines while the other checks answer as before; a check that never answers stopped at the time limit;
+  redaction; an id equal to the doctor's own listed apart), the public-bind rules against the core (`MIN_PUBLIC_TOKEN`, `isLoopbackHost` on 19 hosts, `startServer`
   refusing the configurations the doctor fails, and the Host guard of a token-less public bind), background work (a
   schedule whose newest run left work, an interrupted run, a failed one, control characters in a note), redaction,
   engines ranges, the CLI's output and exit code, backup (mode 0600, sha256, integrity, no overwrite, no symlink

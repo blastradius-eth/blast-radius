@@ -163,13 +163,14 @@ const ev = (res: { results: { address: string; evidence: string[] }[] }, a: stri
 
 /* ------------------------------------------------------------------ tests */
 
-test('the feature loads with its migrations, analyzer, job, conditions, enricher, routes and commands', () => {
+test('the feature loads with its migrations, analyzer, job, conditions, enricher, routes, commands and health check', () => {
   assert.deepEqual(
     loaded.map((f) => [f.name, f.ok]),
     [['bytecode', true]],
   );
-  assert.deepEqual(loaded[0].registered, { routes: 4, commands: 5, conditions: 4, resultEnrichers: 1, codeAnalyzers: 1, sourceAnalyzers: 1, migrations: 3, jobs: 1, services: 1, schedules: 1 });
-  for (const t of ['bytecode_code', 'bytecode_selectors', 'bytecode_lsh', 'bytecode_addresses', 'bytecode_signatures'])
+  // routes and commands include the code view's (disasm, decompile), migrations its cache (143-bytecode-decompiled); the health check is the native disassembler's
+  assert.deepEqual(loaded[0].registered, { routes: 6, commands: 7, conditions: 4, resultEnrichers: 1, codeAnalyzers: 1, sourceAnalyzers: 1, migrations: 4, jobs: 1, services: 1, schedules: 1, healthChecks: 1 });
+  for (const t of ['bytecode_code', 'bytecode_selectors', 'bytecode_lsh', 'bytecode_addresses', 'bytecode_signatures', 'bytecode_decompiled', 'bytecode_event_signatures'])
     assert.ok(d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t), t);
   assert.ok(d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'bytecode_code_proxy_target'").get());
 });

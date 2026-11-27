@@ -12,4 +12,6 @@ data/
 # deps / build
 node_modules/
 dist/
+# the native disassembler's checkout and build (npm run evm:build: wjmelements/evm, built for this machine)
+vendor/
 .DS_Store

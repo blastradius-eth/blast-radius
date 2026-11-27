@@ -106,3 +106,41 @@ test('getters return copies; httpError carries a status', () => {
   assert.ok(reg.CORE_QUERY_KEYS.includes('sameCodeAs'));
   assert.match(reg.CANDIDATE_COLUMNS, /^chain_id, address, /);
 });
+
+test('health checks (registerHealthCheck): one per id, validated, namespaced per feature, removed with their feature', () => {
+  const ok = () => ({ status: 'ok' as const, detail: 'fine' });
+  reg.registerHealthCheck({ id: 'core-check', label: 'Core check', check: ok });
+  assert.throws(() => reg.registerHealthCheck({ id: 'core-check', label: 'Again', check: ok }), /duplicate health check "core-check" \(already registered by core\)/);
+  assert.throws(() => reg.registerHealthCheck({ id: 'bad id', label: 'x', check: ok }), /health check needs an id/);
+  assert.throws(() => reg.registerHealthCheck({ id: 'no-label', label: ' ', check: ok }), /needs a label of 1-60 characters/);
+  assert.throws(() => reg.registerHealthCheck({ id: 'long-label', label: 'x'.repeat(61), check: ok }), /needs a label of 1-60 characters/);
+  assert.throws(() => reg.registerHealthCheck({ id: 'no-fn', label: 'x', check: 'ok' as never }), /needs a check function/);
+  reg.beginOwner('feature:gamma');
+  try {
+    // a feature's ids live under its own name: never the doctor's own (env, rpc:1, ...) or another feature's
+    for (const id of ['env', 'rpc:1', 'beta:x', 'gamma', 'gamma:', 'gammas:x'])
+      assert.throws(() => reg.registerHealthCheck({ id, label: 'x', check: ok }), /a feature's health check ids are "gamma:<name>"/, id);
+    reg.registerHealthCheck({ id: 'gamma:tool', label: 'Gamma tool', check: async () => ({ status: 'warn', detail: 'slow' }) });
+    reg.registerHealthCheck({ id: 'gamma:disk', label: 'Gamma disk', check: ok });
+  } finally {
+    reg.endOwner();
+  }
+  assert.deepEqual(
+    reg.healthChecks().map((h) => [h.id, reg.ownerOf(h)]),
+    [
+      ['core-check', 'core'],
+      ['gamma:tool', 'feature:gamma'],
+      ['gamma:disk', 'feature:gamma'],
+    ],
+    'in registration order',
+  );
+  const list = reg.healthChecks();
+  list.length = 0;
+  assert.equal(reg.healthChecks().length, 3, 'the getter returns a copy');
+  assert.deepEqual(reg.countOwned('feature:gamma'), { healthChecks: 2 });
+  assert.equal(reg.disableOwner('feature:gamma', 'test'), 2);
+  assert.deepEqual(
+    reg.healthChecks().map((h) => h.id),
+    ['core-check'],
+  );
+});

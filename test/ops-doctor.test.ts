@@ -210,6 +210,65 @@ test('doctor: stuck jobs, slow networks and a public bind without a token', asyn
   }
 });
 
+test('doctor: the checks features register (registerHealthCheck) run with the local ones: one line per id, a failing or malformed one contained, a slow one stopped at the time limit', async () => {
+  const before = await doctor.runDoctor({ timeoutMs: 2000 });
+  registry.beginOwner('feature:hc');
+  try {
+    registry.registerHealthCheck({ id: 'hc:fine', label: 'HC fine', check: () => ({ status: 'ok', detail: 'all good', data: { n: 1, seen: 'test-infura-id-1' } }) });
+    registry.registerHealthCheck({ id: 'hc:async', label: 'HC async', check: async () => ({ status: 'warn', detail: 'a bit off,\non two lines\u001b[31m' }) });
+    registry.registerHealthCheck({
+      id: 'hc:throws',
+      label: 'HC throws',
+      check: () => {
+        throw new Error('boom near test-infura-id-1');
+      },
+    });
+    registry.registerHealthCheck({ id: 'hc:rejects', label: 'HC rejects', check: () => Promise.reject(new Error('nope')) });
+    registry.registerHealthCheck({ id: 'hc:slow', label: 'HC slow', check: () => new Promise<never>(() => {}) });
+    registry.registerHealthCheck({ id: 'hc:odd', label: 'HC odd', check: () => ({ status: 'great', detail: 'x' }) as never });
+    assert.throws(() => registry.registerHealthCheck({ id: 'hc:fine', label: 'HC fine again', check: () => ({ status: 'ok', detail: '' }) }), /duplicate health check "hc:fine"/);
+  } finally {
+    registry.endOwner();
+  }
+  // A feature called rpc may register rpc:1, the doctor's own id: its line is listed apart.
+  registry.beginOwner('feature:rpc');
+  try {
+    registry.registerHealthCheck({ id: 'rpc:1', label: 'Not the RPC', check: () => ({ status: 'skip', detail: 'mine' }) });
+  } finally {
+    registry.endOwner();
+  }
+  try {
+    const t0 = Date.now();
+    const r = await doctor.runDoctor({ timeoutMs: 400 });
+    assert.ok(Date.now() - t0 < 10_000);
+    const c = byId(r);
+    const ids = r.checks.map((x) => x.id);
+    assert.equal(ids.length, new Set(ids).size, 'one line per id');
+    assert.deepEqual(
+      ids.slice(ids.indexOf('features') + 1, ids.indexOf('features') + 8),
+      ['hc:fine', 'hc:async', 'hc:throws', 'hc:rejects', 'hc:slow', 'hc:odd', 'registered:rpc:1'],
+      'right after the local checks, in registration order',
+    );
+    assert.deepEqual([c['hc:fine'].status, c['hc:fine'].label, c['hc:fine'].detail, c['hc:fine'].data], ['ok', 'HC fine', 'all good', { n: 1, seen: '‹redacted›' }]);
+    assert.deepEqual([c['hc:async'].status, c['hc:async'].detail], ['warn', 'a bit off, on two lines [31m'], 'one line, no control characters');
+    assert.deepEqual([c['hc:throws'].status, c['hc:throws'].detail], ['fail', 'boom near ‹redacted›'], 'a throw is a fail line');
+    assert.deepEqual([c['hc:rejects'].status, c['hc:rejects'].detail], ['fail', 'nope']);
+    assert.deepEqual([c['hc:slow'].status, c['hc:slow'].detail], ['fail', 'the HC slow check did not answer within 400 ms']);
+    assert.ok(c['hc:slow'].ms >= 390, `stopped at the time limit (${c['hc:slow'].ms} ms)`);
+    assert.deepEqual([c['hc:odd'].status, c['hc:odd'].detail], ['fail', 'answered no status (ok, warn, fail or skip), but "great"']);
+    assert.deepEqual([c['registered:rpc:1'].status, c['registered:rpc:1'].label], ['skip', 'Not the RPC']);
+    // Contained: the doctor's own checks answer as they do without them.
+    for (const x of before.checks) assert.equal(c[x.id]?.status, x.status, x.id);
+    assert.equal(c['rpc:1'].label, 'RPC Ethereum');
+    assert.deepEqual([r.counts.fail, r.ok], [before.counts.fail + 4, false]);
+    assert.match(doctor.formatDoctor(r), /FAIL {2}HC slow +the HC slow check did not answer within 400 ms/);
+  } finally {
+    registry.removeOwned('feature:hc');
+    registry.removeOwned('feature:rpc');
+  }
+  assert.ok(!(await doctor.runDoctor({ timeoutMs: 2000 })).checks.some((x) => /^(hc:|registered:)/.test(x.id)), 'gone with their features');
+});
+
 test('doctor env: the core rules for a public bind (a token, 32+ characters each), mirrored exactly', async () => {
   const { MIN_PUBLIC_TOKEN, startServer } = await import('../src/server/server.ts');
   const { isLoopbackHost } = await import('../src/server/security.ts');

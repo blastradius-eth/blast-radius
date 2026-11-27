@@ -15,7 +15,8 @@
     "cli": "node --disable-warning=ExperimentalWarning src/cli.ts",
     "serve": "node --disable-warning=ExperimentalWarning src/cli.ts serve",
     "typecheck": "tsc --noEmit -p .",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "evm:build": "sh scripts/build-evm.sh"
   },
   "dependencies": {
     "viem": "2.58.6"

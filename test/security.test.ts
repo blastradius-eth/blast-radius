@@ -338,15 +338,22 @@ test('DNS rebinding guard: a server without an API token answers only to its add
   assert.equal((await call(listed, 'GET', '/api/health', { host: 'blast.example.com' })).status, 200);
 });
 
-test('cross-site: write routes are refused whatever the method, and so are API requests that are not navigations; links still open', async () => {
+test('cross-site: write routes are refused whatever the method, and so are API requests that are not top-level navigations; links still open', async () => {
   const port = await serve();
-  const xs = (mode: string) => ({ 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': mode });
-  assert.equal((await call(port, 'GET', '/api/zzsec/spend', xs('no-cors'))).status, 403, 'an <img> cannot spend the quota');
-  assert.match((await call(port, 'GET', '/api/zzsec/spend', xs('navigate'))).json.error, /Cross-site GET refused \(Sec-Fetch-Site: cross-site\)/, 'nor a link');
+  const xs = (mode: string, dest?: string) => ({ 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': mode, ...(dest ? { 'sec-fetch-dest': dest } : {}) });
+  assert.equal((await call(port, 'GET', '/api/zzsec/spend', xs('no-cors', 'image'))).status, 403, 'an <img> cannot spend the quota');
+  assert.match((await call(port, 'GET', '/api/zzsec/spend', xs('navigate', 'document'))).json.error, /Cross-site GET refused \(Sec-Fetch-Site: cross-site\)/, 'nor a link');
   assert.equal((await call(port, 'GET', '/api/zzsec/spend', { origin: 'https://evil.example' })).status, 403, 'a foreign Origin without Sec-Fetch-Site');
-  assert.match((await call(port, 'GET', '/api/zzsec/secret', xs('no-cors'))).json.error, /Cross-site API request refused/);
-  assert.equal((await call(port, 'GET', '/api/zzsec/secret', xs('cors'))).status, 403);
-  assert.equal((await call(port, 'GET', '/api/zzsec/secret', xs('navigate'))).status, 200, 'a link to a read (an export) opens');
+  assert.match((await call(port, 'GET', '/api/zzsec/secret', xs('no-cors', 'image'))).json.error, /Cross-site API request refused/);
+  assert.equal((await call(port, 'GET', '/api/zzsec/secret', xs('cors', 'empty'))).status, 403);
+  assert.equal((await call(port, 'GET', '/api/zzsec/secret', xs('navigate', 'document'))).status, 200, 'a link to a read (an export) opens');
+  // a page's frames navigate too, as often as it likes and out of sight: only the user's own tab (a document) passes
+  for (const dest of ['iframe', 'frame', 'embed', 'object', undefined]) {
+    const r = await call(port, 'GET', '/api/zzsec/secret', xs('navigate', dest));
+    assert.equal(r.status, 403, `Sec-Fetch-Dest: ${dest ?? '(none)'}`);
+    assert.match(r.json.error, /Cross-site API request refused \(Sec-Fetch-Site: cross-site\)/);
+  }
+  assert.equal((await call(port, 'GET', '/api/zzsec/secret', { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe' })).status, 200, 'same-origin, whatever the destination');
   assert.equal((await call(port, 'GET', '/api/zzsec/public-log', xs('no-cors'))).status, 200, 'public routes are for everyone');
   assert.equal((await call(port, 'GET', '/api/health', xs('no-cors'))).status, 200);
   const fromApp: Record<string, string>[] = [{ 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }, {}];

@@ -343,9 +343,11 @@ registerMiddleware({
     // Refused from another site, with or without a token: every state-changing method, every write route (a GET with
     // write: true spends or changes things too), and the page's own requests to the API that are not top-level
     // navigations (an <img> or fetch() can make a GET that probes a chain or stores rows; a link to an export still
-    // opens, and reads nothing the page could see).
+    // opens, and reads nothing the page could see). Top-level: an <iframe>, <embed> or <object> navigates too
+    // (Sec-Fetch-Mode: navigate), as often as the page likes and out of the user's sight; only a document is the
+    // user's own tab.
     const api = !!ctx.route && !ctx.route.public && isApi(ctx.url.pathname);
-    const navigate = header(ctx, 'sec-fetch-mode') === 'navigate';
+    const navigate = header(ctx, 'sec-fetch-mode') === 'navigate' && header(ctx, 'sec-fetch-dest') === 'document';
     if (SAFE.has(ctx.method) && !isWriteRoute(ctx) && !(api && !navigate)) return true;
     const why = crossSite(ctx);
     if (!why) return true;

@@ -11,7 +11,7 @@
  * forever, "nothing known" for a day. A lookup is opt-in because it tells a third party which selectors you are
  * looking at, which matters while a bug is still private.
  */
-import { toFunctionSelector } from 'viem';
+import { keccak256, stringToBytes, toFunctionSelector } from 'viem';
 import { now, stmt } from '../../db/db.ts';
 import { sourcifyStatus } from '../../sources/sourcify.ts';
 import { Pacer, chunk } from '../../util/async.ts';
@@ -392,11 +392,16 @@ async function ask(url: string, timeoutMs: number, signal?: AbortSignal): Promis
   return { status: r.status, body, retryAfter: retryAfterMs(r.headers.get('retry-after')) };
 }
 
-/** A remote name is kept only if it is a well-formed signature that really hashes to the selector. */
+/**
+ * A remote name is kept only if it is a well-formed signature that really hashes to the selector, and canonical: the
+ * text as given hashes to what viem's parser reads it as (withdraw()nonReentrant() parses as withdraw(), whose selector
+ * it would otherwise borrow).
+ */
 export function acceptName(selector: number, name: unknown): name is string {
   if (typeof name !== 'string' || name.length > 300 || !CANON_RE.test(name)) return false;
   try {
-    return parseInt(toFunctionSelector(name).slice(2), 16) === selector;
+    const sel = toFunctionSelector(name);
+    return keccak256(stringToBytes(name)).slice(0, 10) === sel && parseInt(sel.slice(2), 16) === selector;
   } catch {
     return false;
   }

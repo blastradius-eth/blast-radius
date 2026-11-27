@@ -21,13 +21,17 @@ import {
   searchHref,
   setHTML,
   short,
+  store,
   toast,
   dateTime,
 } from '../lib.js';
 
 import { THRESHOLDS, coverageComplete, offerThreshold, splitList } from './bytecode/logic.js';
+import { codePanel, decompiledLink, forgetCode, installCodeView, wantsDecompiledLink, wireCodePanel } from './bytecode/decompiled.js';
 
 addStylesheet(new URL('./bytecode.css', import.meta.url));
+// The Code panel (decompiled code, disassembly, listing): its stylesheet, and the "Decompiled" links of search rows.
+installCodeView();
 
 const MAX_SELECTORS = 32;
 const SHOWN_SELECTORS = 12;
@@ -252,7 +256,8 @@ function sectionBody(c, d) {
               </p>`
             : ''}
           <h4 class="bc-h">Most similar indexed contracts</h4>
-          ${similarList(c, code, complete)}`}`;
+          ${similarList(c, code, complete)}`}
+    ${codePanel(c, d)}`;
 }
 
 /**
@@ -269,6 +274,7 @@ const isBusy = (b) => b?.getAttribute('aria-disabled') === 'true';
 /** Wire the controls of one rendered section body (the .bc-body element; it is re-rendered in place by the lookup). */
 function wire(body, c) {
   applyWidths(body);
+  wireCodePanel(body);
   const thresh = body.querySelector('[data-bc-threshold]');
   thresh?.addEventListener('change', () => {
     const a = body.querySelector('[data-bc-similar]');
@@ -298,6 +304,7 @@ function wire(body, c) {
       const d = await api(`/api/bytecode/${c.chainId}/${c.address}?lookup=1`);
       if (!body.isConnected) return; // the drawer moved on to another contract
       const hadFocus = document.activeElement === btn;
+      forgetCode(c.chainId, c.address); // more names: the decompiled text changes
       setHTML(body, sectionBody(c, d));
       wire(body, c);
       // The section was redrawn: focus its lookup button again, else the first control of the section, else the section.
@@ -448,7 +455,14 @@ registerSearchField({
   },
 });
 
-/* ------------------------------------------------------------------ row badge */
+/* ------------------------------------------------------------------ row badges */
+
+// In "Find similar" results: a small link to the decompiled code of an unverified row (the drawer opens on it).
+registerRowBadge({
+  id: 'bytecode:decompiled',
+  order: 31,
+  render: (row) => (wantsDecompiledLink(row, store.get('result')?.query) ? decompiledLink(row) : ''),
+});
 
 registerRowBadge({
   id: 'bytecode:compiler',

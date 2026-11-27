@@ -9,6 +9,8 @@
  *   bytecode_addresses  (chain_id, address)      what code was seen at an address, when, and whether it matched
  *                                                contracts.code_hash (ok | mismatch | nocode | empty | error)
  *   bytecode_signatures (selector)               names looked up remotely (signatures.ts)
+ *   bytecode_decompiled (code_hash, version)     decompiled results, brotli JSON (decompile-run.ts, migration 143)
+ *   bytecode_event_signatures (topic)            event names looked up remotely (decompile-run.ts)
  */
 import { CHAINS } from '../../chains.ts';
 import { getBlob, kvGet, kvSet, now, putBlob, sha256, stmt } from '../../db/db.ts';
@@ -100,6 +102,36 @@ MIGRATIONS.push({
   sql: `DELETE FROM features WHERE feature >= 'code:' AND feature < 'code;' AND EXISTS (
           SELECT 1 FROM bytecode_addresses a JOIN bytecode_code b ON b.code_hash = a.code_hash
           WHERE a.chain_id = features.chain_id AND a.address = features.address AND b.proxy IN ('eip1167', 'forwarder'))`,
+});
+
+// The code view's caches (decompile-run.ts): one decompiled result per (code hash, decompiler version), brotli-compressed
+// JSON with the names it was made with (names_hash) and how it ended (complete, timed_out under timeout_ms); and event
+// names looked up in the signature database (topic -> JSON list of signatures, '[]' = nothing known).
+MIGRATIONS.push({
+  id: '143-bytecode-decompiled',
+  sql: `
+    CREATE TABLE IF NOT EXISTS bytecode_decompiled (
+      code_hash TEXT NOT NULL,
+      version TEXT NOT NULL,
+      names_hash TEXT NOT NULL,
+      complete INTEGER NOT NULL,
+      timed_out INTEGER NOT NULL DEFAULT 0,
+      timeout_ms INTEGER NOT NULL,
+      ms INTEGER NOT NULL,
+      size INTEGER NOT NULL,
+      stored INTEGER NOT NULL,
+      data BLOB NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (code_hash, version)
+    );
+    CREATE INDEX IF NOT EXISTS bytecode_decompiled_created ON bytecode_decompiled(created_at);
+    CREATE TABLE IF NOT EXISTS bytecode_event_signatures (
+      topic TEXT PRIMARY KEY,
+      names TEXT NOT NULL,
+      source TEXT NOT NULL,
+      fetched_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+  `,
 });
 
 export type CodeRow = {

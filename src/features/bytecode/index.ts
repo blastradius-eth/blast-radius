@@ -8,12 +8,21 @@
  *
  * Migrations 140-149. Tables bytecode_*. Job bytecode:backfill (its 10-minute schedule, and a catch-up service that
  * runs it until nothing is pending when the server starts with a large backlog). The code analyzer also answers the
- * core's coverage question for code:* features. Routes /api/bytecode/*. CLI `bytecode ...`.
+ * core's coverage question for code:* features. Routes /api/bytecode/*. CLI `bytecode ...`. Health check
+ * bytecode:disassembler (a line of the ops doctor: which disassembler runs, evm-native.ts).
+ *
+ * The code view (decompile-run.ts): stored code disassembled (wjmelements/evm's `evm -d` where it is built and
+ * answers, a child process run by evm-native.ts; else disasm.ts, its TypeScript port, which also makes the listing)
+ * and decompiled to Dedaub-style pseudo-Solidity (decompile/), each TypeScript run in a worker thread under a time
+ * and memory limit, decompiled results cached per code hash and decompiler version (migration 143). Routes
+ * .../disasm and .../decompile, CLI `bytecode disasm` and `bytecode decompile`, the drawer's Code panel
+ * (web/features/bytecode/decompiled.js).
  */
 import {
   registerCodeAnalyzer,
   registerCommands,
   registerCondition,
+  registerHealthCheck,
   registerJob,
   registerMigration,
   registerResultEnricher,
@@ -27,6 +36,7 @@ import { getContract } from '../../db/db.ts';
 import { CATCH_UP_THRESHOLD, catchUp, runBackfill, validateParams } from './backfill.ts';
 import { COMMANDS } from './commands.ts';
 import { compilerCondition, flagsCondition, selectorsCondition, similarCondition } from './conditions.ts';
+import { evmToolCheckAsync } from './evm-native.ts';
 import { rowSummary } from './report.ts';
 import { ROUTES } from './routes.ts';
 import { MIGRATIONS, analyzeFetched, featureCoverage, markReference } from './store.ts';
@@ -129,3 +139,8 @@ registerResultEnricher({
 
 registerRoutes(ROUTES);
 registerCommands(COMMANDS);
+
+// A line of the ops doctor: whether the native disassembler (wjmelements/evm, the pinned build or BLAST_EVM_BIN)
+// answers the probe, or the TypeScript port disassembles (evmToolCheck: ok, skip when none is built, warn when one is
+// set or built but does not answer, or is of another commit). Probed asynchronously, so it never holds the event loop.
+registerHealthCheck({ id: 'bytecode:disassembler', label: 'Disassembler', check: () => evmToolCheckAsync() });

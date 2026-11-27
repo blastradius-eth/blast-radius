@@ -4,17 +4,22 @@
  *   bytecode show <address> [--chain C] [--lookup] [--json]
  *   bytecode similar <address> [--chain C] [--min 0.85] [--limit N] [--json]
  *   bytecode selector <0x12345678|signature> [--chain C] [--limit N] [--json]
- *   bytecode stats
+ *   bytecode stats                (coverage, and which disassembler runs)
+ *   bytecode disasm <address> [--chain C] [--format evm|listing]
+ *   bytecode decompile <address> [--chain C] [--lookup] [--json] [--timeout MS]
  */
 import type { Command, CommandOption } from '../../core/registry.ts';
 import { DEFAULT_CHAIN, getChain, parseChains } from '../../chains.ts';
 import { rpcStats } from '../../sources/rpc.ts';
 import { log } from '../../util/log.ts';
+import { termJson, termLine, termText } from '../../util/term.ts';
 import { runBackfill } from './backfill.ts';
+import { codeAtAddress, decompileCached, decompileTimeoutMs, disasmCode, type DecompileRun } from './decompile-run.ts';
 import { ensureExample } from './example.ts';
-import { analysisCoverage, bytecodeDetail, selectorReport, stats, topSimilar, type Coverage } from './report.ts';
+import { analysisCoverage, analyzeNow, bytecodeDetail, selectorReport, stats, topSimilar, type Coverage } from './report.ts';
 import { parseSelectorInput } from './signatures.ts';
 import { selectorHex } from './selectors.ts';
+import { evmToolPublicStatus, evmToolSummary } from './evm-native.ts';
 
 const GROUP = 'Bytecode';
 const CHAIN: CommandOption = { type: 'string', multiple: true, describe: 'chain id, key or alias (default ethereum)' };
@@ -203,7 +208,104 @@ export const COMMANDS: Command[] = [
     name: 'bytecode stats',
     group: GROUP,
     usage: 'bytecode stats',
-    summary: 'coverage of the bytecode analysis',
-    run: async () => out(jsonOut(stats())),
+    summary: 'coverage of the bytecode analysis, and which disassembler runs (wjmelements/evm or the TypeScript port)',
+    run: async () => out(jsonOut({ ...stats(), disassembler: evmToolPublicStatus() })),
+  },
+  {
+    name: 'bytecode disasm',
+    group: GROUP,
+    usage: 'bytecode disasm <address> [--chain C] [--format evm|listing]',
+    summary: "a contract's bytecode as assembly: evm (wjmelements/evm's function syntax, the default) or a listing",
+    help: "  evm prints what wjmelements/evm's `evm -d` prints for the code (its own assembler reads it back): the tool itself where it is built (npm run evm:build) and answers within BLAST_EVM_TIMEOUT_MS (default 2000 ms), else the TypeScript port; which one ran (and why not the tool) goes to stderr. listing prints one instruction per line with its pc, JUMPDESTs labelled and the metadata tail as data. The TypeScript port (every listing, and evm when the tool is not used) runs in a worker thread under BLAST_DECOMPILE_TIMEOUT_MS. Code that is not stored yet is fetched first (one eth_getCode), as \"bytecode show\" does.",
+    options: { chain: CHAIN, format: { type: 'string', describe: 'evm (default) or listing' } },
+    run: async ({ values, positionals }) => {
+      const chainId = oneChain(values);
+      const format = values.format ?? 'evm';
+      if (format !== 'evm' && format !== 'listing') throw new Error('--format must be evm or listing');
+      const hash = await storedCodeFor(chainId, address(positionals));
+      const r = await disasmCode(hash, format);
+      out(termText(r.text));
+      if (format === 'evm') log.info(r.via === 'native' ? `disassembled by ${evmToolSummary()}` : tty(r.warning ?? 'disassembled by the TypeScript port of evm -d'));
+    },
+  },
+  {
+    name: 'bytecode decompile',
+    group: GROUP,
+    usage: 'bytecode decompile <address> [--chain C] [--lookup] [--json] [--timeout MS]',
+    summary: "a contract's bytecode decompiled to Dedaub-style pseudo-Solidity (cached per code and decompiler version)",
+    help: '  The text goes to stdout, what it is (language, functions, complete or not, cached) and its warnings to stderr. It runs in a worker thread under the time limit (--timeout, else BLAST_DECOMPILE_TIMEOUT_MS, default 8000 ms): a contract cut short comes back marked incomplete. Code that is not stored yet is fetched first (one eth_getCode), as "bytecode show" does. --lookup asks the public signature database about unknown selectors and event topics first (it learns which ones you look at).',
+    options: {
+      chain: CHAIN,
+      lookup: { type: 'boolean', describe: 'name unknown selectors and events through the remote signature database first' },
+      json: JSON_OPT,
+      timeout: { type: 'string', describe: 'time limit in milliseconds, 1000 to 600000 (default BLAST_DECOMPILE_TIMEOUT_MS)' },
+    },
+    run: async ({ values, positionals }) => {
+      const chainId = oneChain(values);
+      const a = address(positionals);
+      const timeoutMs = intOpt(values.timeout, 'timeout', 1000, 600_000) ?? decompileTimeoutMs();
+      const hash = await storedCodeFor(chainId, a);
+      const r = await decompileCached(hash, { lookupNames: values.lookup === true, timeoutMs });
+      if (values.json) return out(termJson({ chainId, address: a, ...r }));
+      log.info(termLine(`${a} on ${getChain(chainId).name}: ${decompileSummary(r)}${r.lookup ? `; looked up ${r.lookup.functions.asked} selector(s), ${r.lookup.events.asked} topic(s), named ${r.lookup.functions.named + r.lookup.events.named}` : ''}`));
+      // why it is incomplete (the reasons the line above does not give), then the decompiler's notes
+      for (const line of reasonLines(r)) log.warn(termLine(line));
+      for (const w of r.warnings.slice(0, 20)) log.warn(termLine(w));
+      if (r.warnings.length > 20) log.warn(`(+${r.warnings.length - 20} more warnings: --json lists them all)`);
+      out(termText(r.text));
+    },
   },
 ];
+
+/**
+ * What a decompiled result is, in the drawer panel's words: the language, the public functions and the internal ones
+ * (the dispatcher is neither), what storage and events it found (or how many functions were never analyzed: then
+ * those counts would claim what nobody looked at), and complete or why not.
+ */
+export function decompileSummary(r: Pick<DecompileRun, 'language' | 'functions' | 'storage' | 'events' | 'complete' | 'timedOut' | 'stoppedBy' | 'reasons' | 'cached'>): string {
+  const pub = r.functions.filter((f) => f.selector).length;
+  const internal = r.functions.filter((f) => !f.selector && f.kind !== 'dispatcher' && !(f.kind === undefined && f.name === '__function_selector__')).length;
+  const stubs = r.functions.filter((f) => f.analyzed === false && f.kind !== 'dispatcher').length;
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const found = stubs ? `${stubs} of ${pub + internal} functions not analyzed` : `${plural(r.storage.length, 'storage variable')}, ${plural(r.events.length, 'event')}`;
+  const why =
+    r.stoppedBy === 'memory'
+      ? 'it ran out of memory'
+      : r.timedOut
+        ? 'cut short by the time limit (--timeout gives it more)'
+        : r.stoppedBy === 'steps'
+          ? 'it used up its step budget (--timeout gives it more)'
+          : (r.reasons?.[0] ?? 'see the last line of the text');
+  return `${r.language}, ${plural(pub, 'public function')}${internal ? ` + ${internal} internal` : ''}, ${found}; ${r.complete ? 'complete' : `INCOMPLETE: ${why}`}${r.cached ? ' (cached)' : ''}`;
+}
+
+/**
+ * The lines under decompileSummary's: the reasons it does not give, the first 10 and how many more. Its line gives the
+ * first reason only when no limit stopped the run (else it names the limit, and the first reason, the one for the
+ * whole result, comes here: "more than 6,000 blocks in context" says more than the clock did; a bare "deadline
+ * reached" says nothing more).
+ */
+export function reasonLines(r: Pick<DecompileRun, 'reasons' | 'timedOut' | 'stoppedBy'>): string[] {
+  const all = r.reasons ?? [];
+  const limit = r.timedOut || !!r.stoppedBy;
+  const rest = limit ? all.filter((why, i) => !(i === 0 && r.timedOut && why === 'deadline reached')) : all.slice(1);
+  const lines = rest.slice(0, 10).map((why) => `incomplete: ${why}`);
+  if (rest.length > 10) lines.push(`(+${rest.length - 10} more reasons: --json lists them all)`);
+  return lines;
+}
+
+/**
+ * The stored code an address runs (decompile-run.ts codeAtAddress); when it is not stored yet, one eth_getCode first,
+ * as "bytecode show" does (an address with no code any more is not fetched again).
+ */
+async function storedCodeFor(chainId: number, a: string): Promise<string> {
+  try {
+    return codeAtAddress(chainId, a).codeHash;
+  } catch (e) {
+    if ((e as { status?: number }).status !== 404 || /self-destructed/.test(String((e as Error).message))) throw e;
+  }
+  log.info(`fetching the code of ${a} on ${getChain(chainId).name} (one eth_getCode)`);
+  const row = await analyzeNow(chainId, a);
+  if (!row) throw new Error(`${a} has no code on ${getChain(chainId).name}`);
+  return row.code_hash;
+}
