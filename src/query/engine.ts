@@ -204,6 +204,14 @@ export type RunOptions = {
    * for leaves shared reserves (the Blockscout credit reserve) alone.
    */
   priority?: 'interactive' | 'background';
+  /**
+   * Added: the matches alone (off by default). Nothing is valued (as with value: false, whatever the query says), no
+   * result enricher runs (they may call other services: controls reads the chain, contacts looks teams up), and nothing
+   * is stored: `commitment` is null. The rows, counts, match kinds and coverage are those the normal path returns for
+   * the same query with value: false. For readers of the index that must not touch the network or write, such as the
+   * public check's index builder (src/features/public-check).
+   */
+  matchOnly?: boolean;
 };
 
 /** Where a running query is: matching code, valuing (fresh values computed so far), running adapters, enriching rows. */
@@ -1016,7 +1024,8 @@ export async function runQuery(q: Query, opts: RunOptions = {}): Promise<QueryRe
   const budgetMs = regexBudgetMs();
   const budget: RegexBudget = { deadline: t0 + budgetMs, budgetMs, warnings, partial };
   const active = activeConditions(q);
-  const valued = q.value !== false;
+  const matchOnly = opts.matchOnly === true;
+  const valued = q.value !== false && !matchOnly;
   const cost = opts.cost ?? EXEMPT_COST;
   const progress = (p: QueryProgress) => {
     try {
@@ -1133,8 +1142,10 @@ export async function runQuery(q: Query, opts: RunOptions = {}): Promise<QueryRe
     if (vals[i].unavailable?.size) unavailable[String(m.chainId)] = Object.fromEntries(vals[i].unavailable);
   });
 
-  progress({ stage: 'enriching' });
-  await enrich(rows, q, chains, blocks, warnings, cost);
+  if (!matchOnly) {
+    progress({ stage: 'enriching' });
+    await enrich(rows, q, chains, blocks, warnings, cost);
+  }
 
   const result: QueryResult = {
     query: q,
@@ -1147,7 +1158,7 @@ export async function runQuery(q: Query, opts: RunOptions = {}): Promise<QueryRe
     byChain,
     totalUsd,
     distinctUsd,
-    commitment,
+    commitment: matchOnly ? null : commitment,
     coverage: coverage(chains),
     results: rows,
     warnings: [...partial, ...warnings],
@@ -1157,7 +1168,7 @@ export async function runQuery(q: Query, opts: RunOptions = {}): Promise<QueryRe
     gaps,
     unavailable,
   };
-  storeCommitment({ id: commitment.id, generatedAt, q, block: firstBlock, count: rows.length, totalUsd, listHash, canonical, result });
+  if (!matchOnly) storeCommitment({ id: commitment.id, generatedAt, q, block: firstBlock, count: rows.length, totalUsd, listHash, canonical, result });
   return result;
 }
 

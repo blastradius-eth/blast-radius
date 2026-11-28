@@ -1,0 +1,4 @@
+#!/bin/sh
+# A stand-in for the Vercel CLI (tests and dry runs of scripts/public-check-deploy.sh): it never contacts Vercel.
+# It records its arguments, and `deploy --prebuilt` serves the staged .vercel/output on a local port (emulate.mjs).
+exec "${FAKE_NODE:-node}" "$(dirname "$0")/../fake-vercel.mjs" "$@"

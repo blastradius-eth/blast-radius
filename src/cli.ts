@@ -119,7 +119,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     log.error(`${(e as Error).message}\nRun: ${PROG} ${cmd.name} --help`);
     return 1;
   }
-  openDb();
+  if (cmd.openDb !== false) openDb();
   await cmd.run({ values: parsed.values, positionals: parsed.positionals });
   return 0;
 }

@@ -1,0 +1,20 @@
+#!/bin/sh
+# A stand-in for git (tests and dry runs of scripts/public-check-deploy.sh, which has no repository to read): it
+# answers the four questions the script asks from FAKE_GIT_STATUS, FAKE_GIT_COMMIT, FAKE_GIT_TAG and FAKE_GIT_REMOTE.
+if [ "$1" = "-C" ]; then shift 2; fi
+echo "git $*" >> "${FAKE_VERCEL_LOG:-/dev/null}"
+case "$1" in
+  status) printf '%s' "${FAKE_GIT_STATUS:-}" ;;
+  rev-parse) printf '%s\n' "${FAKE_GIT_COMMIT:?}" ;;
+  describe)
+    if [ -n "${FAKE_GIT_TAG:-}" ]; then printf '%s\n' "$FAKE_GIT_TAG"; else
+      echo 'fatal: no tag exactly matches' >&2
+      exit 128
+    fi
+    ;;
+  branch) printf '%s\n' "${FAKE_GIT_REMOTE-  origin/main}" ;;
+  *)
+    echo 'fake git: unexpected command' >&2
+    exit 3
+    ;;
+esac

@@ -184,6 +184,12 @@ export type Command = {
   help?: string;
   /** Added: options accepted but not shown in help (the core commands keep accepting every pre-registry option). */
   hiddenOptions?: Record<string, CommandOption>;
+  /**
+   * Added: false when the CLI must not open the configured database before `run` (it calls openDb() first otherwise,
+   * which migrates the file and refreshes its statistics: writes). Such a command opens what it needs itself, or
+   * nothing: the public-check feature's commands read a copy of the database, or no database at all.
+   */
+  openDb?: boolean;
 };
 
 /* ----------------------------------------------------------------- query */

@@ -85,6 +85,7 @@ The core indexes, matches and values. Everything else is a feature: a folder und
 | sourcify | [Sourcify](https://sourcify.dev), the open verification service, on all five chains without a key: its verification status in the drawer and as a badge, deployer and creation facts, the same address on other chains, a discovery page, and an opt-in, admin-only request to verify an unverified clone by similarity | [sourcify.md](docs/features/sourcify.md) |
 | search-ux | Saved searches, recent runs, compare two runs (who is new, gone, drained), autocomplete from the index, query help and keyboard shortcuts | [search-ux.md](docs/features/search-ux.md) |
 | ops | CC0 dataset exports with checksums, OpenAPI 3.1 for every route, a doctor, backups, Docker and CI | [ops.md](docs/features/ops.md) |
+| public-check | A free public page that checks one contract address against the published bug signatures, served on Vercel from a daily precomputed index of the four main chains (no lists, values or contacts), and its deploy script | [public-check.md](docs/public-check.md) |
 
 ## The web app
 
