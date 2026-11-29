@@ -1,0 +1,111 @@
+# www freshness: once a day, check that the public check at https://www.blastradius-ai.xyz answers from a snapshot
+# taken in the last 25 hours. The server rebuilds it from its database and deploys it every day at 02:30 UTC, at most
+# 20 minutes late (blast-radius-www.timer there); this runs at 05:17 UTC. Move the two together. A missed refresh
+# fails that morning's run, or the next morning's when the snapshot before it was taken after about 04:17 UTC (by a
+# deploy started by hand, say).
+#
+# A failed run is the alert. GitHub notifies the account that last changed the schedule below (or last enabled this
+# workflow again), and for a manual run the account that started it: by email when that account's Settings,
+# Notifications, System, Actions includes Email. GitHub disables a public repository's scheduled workflows after 60
+# days without activity in it: enable this one again on the Actions tab.
+#
+# It loads the page and sends one check for a random address, as a visitor would, and prints only the snapshot's time
+# and age. No checkout, no action and no token permissions: only the runner's own Node.
+name: www freshness
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      max_age_hours:
+        description: Fail when the snapshot is older than this, in hours
+        required: false
+        default: '25'
+
+permissions: {}
+
+jobs:
+  check:
+    name: www answers from a fresh snapshot
+    if: github.repository == 'blastradius-eth/blast-radius'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check https://www.blastradius-ai.xyz
+        env:
+          SITE: https://www.blastradius-ai.xyz
+          MAX_AGE_HOURS: ${{ inputs.max_age_hours || '25' }}
+        run: |
+          node --input-type=module <<'EOF'
+          import crypto from 'node:crypto';
+          import fs from 'node:fs';
+
+          const site = new URL(process.env.SITE);
+          const maxAgeHours = Number(process.env.MAX_AGE_HOURS);
+          const TRIES = 3;
+          const TRY_TIMEOUT_MS = 20_000;
+          const RETRY_AFTER_MS = 20_000;
+
+          const iso = (ms) => {
+            const d = new Date(ms);
+            return Number.isFinite(d.getTime()) ? d.toISOString().replace('.000Z', 'Z') : String(ms);
+          };
+          const report = (line) => {
+            if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+          };
+          const fail = (problem) => {
+            const escaped = problem.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+            console.log(`::error title=www freshness::${escaped}`);
+            report(`**Failed:** ${problem}`);
+            process.exit(1);
+          };
+          if (!(maxAgeHours > 0)) fail('MAX_AGE_HOURS must be a number of hours above 0');
+
+          // One request and its body. A network error, a timeout, 429 or a 5xx is tried again (3 tries in all, 20
+          // seconds apart); any other answer is final. Redirects are not followed.
+          async function request(path, init = {}) {
+            let problem = '';
+            for (let i = 1; i <= TRIES; i++) {
+              if (i > 1) await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER_MS));
+              try {
+                const r = await fetch(new URL(path, site), { ...init, redirect: 'manual', signal: AbortSignal.timeout(TRY_TIMEOUT_MS) });
+                const body = await r.text();
+                if (r.status !== 429 && r.status < 500) return { status: r.status, body };
+                problem = `HTTP ${r.status}`;
+              } catch (e) {
+                problem = e?.name === 'TimeoutError' ? `no answer in ${TRY_TIMEOUT_MS / 1000} seconds` : String(e?.cause?.code ?? e?.message ?? e);
+              }
+            }
+            fail(`${init.method ?? 'GET'} ${path}: ${problem} (${TRIES} tries)`);
+          }
+
+          // 1. The page (static, from the CDN) names the snapshot it was built from.
+          const page = await request('/');
+          if (page.status !== 200) fail(`GET / answered HTTP ${page.status}`);
+          if (!page.body.includes('id="check-form"')) fail('GET / is not the public check page');
+          const time = page.body.match(/<time id="snapshot-time" datetime="(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)"/);
+          const snapshotMs = time ? Date.parse(time[1]) : NaN;
+          if (!Number.isFinite(snapshotMs)) fail('the page names no snapshot time');
+
+          // 2. One check (the function) answers from the snapshot it holds: the same one.
+          const address = `0x${crypto.randomBytes(20).toString('hex')}`;
+          const api = await request('/api/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address }) });
+          if (api.status !== 200) fail(`POST /api/check answered HTTP ${api.status}`);
+          let answer = null;
+          try {
+            answer = JSON.parse(api.body);
+          } catch {
+            /* not JSON: refused below */
+          }
+          if (!Number.isInteger(answer?.snapshotAt) || !Array.isArray(answer.chains) || !answer.chains.length) fail('POST /api/check did not answer with a check');
+          if (answer.snapshotAt * 1000 !== snapshotMs) fail(`the page shows the snapshot of ${iso(snapshotMs)}, but the check answers from that of ${iso(answer.snapshotAt * 1000)}`);
+
+          // 3. Its age.
+          const hours = (Date.now() - snapshotMs) / 3_600_000;
+          if (hours < -0.25) fail(`the snapshot of ${iso(snapshotMs)} is in the future`);
+          if (hours > maxAgeHours) fail(`www answers from the snapshot of ${iso(snapshotMs)}, ${hours.toFixed(1)} hours old (the limit is ${maxAgeHours}): the server's daily refresh has not deployed since (journalctl -u blast-radius-www-build -u blast-radius-www-deploy)`);
+          const ok = `www answers from the snapshot of ${iso(snapshotMs)}, ${hours.toFixed(1)} hours old (the limit is ${maxAgeHours})`;
+          console.log(ok);
+          report(ok);
+          EOF

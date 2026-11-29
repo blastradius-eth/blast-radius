@@ -478,6 +478,10 @@ promotion. Hobby allows 100 deployments a day. A missed day only ages the snapsh
 of its newest contract read, and warns when either passes 7 days. A stalled ingest stops the run at step 2 with a
 non-zero exit, and the live deployment keeps its snapshot, so the agent's log is where that shows first.
 
+**Noticing a missed refresh.** For this project's own site, `.github/workflows/www-freshness.yml` loads the page and
+sends one check every morning. It fails when the snapshot is more than 25 hours old or the site does not answer, and
+GitHub then notifies the account (see the file's header for who and when).
+
 **Housekeeping.** Each deployment is about 2.4 MB, so old ones cost almost nothing to keep. You can delete them in the
 dashboard.
 
