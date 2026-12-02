@@ -15,6 +15,7 @@ import { getAddress } from './store.ts';
 import { bytecodeDetail, selectorReport, stats } from './report.ts';
 import { evmToolPublicStatus } from './evm-native.ts';
 import { MAX_REQUEST_TIMEOUT_MS, MAX_RUNTIME_CODE, codeAtAddress, decompileCached, decompileTimeoutMs, disasmCode, prewarm } from './decompile-run.ts';
+import { functionSearch } from './function-search.ts';
 
 const chainOf = (s: string): number => {
   const n = Number(s);
@@ -26,6 +27,25 @@ const flag = (v: string | null) => v === '1' || v === 'true' || v === 'yes';
 const ADDRESS = { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' };
 
 export const ROUTES: Route[] = [
+  {
+    method: 'GET', path: /^\/api\/bytecode\/function-search$/, rateLimit: 30,
+    describe: 'Find a public ABI interface in the existing local analyzed index, without network requests or valuation',
+    summary: 'local function interface search',
+    query: { type: 'object', required: ['q'], properties: {
+      q: { type: 'string', minLength: 1, maxLength: 300, description: 'Function name, complete ABI signature or 4-byte selector' },
+      chainId: { type: 'string', pattern: '^\\d+$', description: 'Optional supported numeric chain id' },
+      page: { type: 'string', pattern: '^[1-9]\\d*$', description: '1-based page, 50 deployments per page' },
+    } },
+    response: { type: 'object', description: 'kind signatures: locally known overloads; kind matches: selector, signature, exact indexed total, page, pageSize 50, byChain, rows ordered by chain and address, and local analysis coverage' },
+    handler(ctx) {
+      const q = ctx.url.searchParams.get('q') ?? '';
+      const chainArg = ctx.url.searchParams.get('chainId');
+      const pageArg = ctx.url.searchParams.get('page');
+      if (chainArg !== null && !/^\d{1,12}$/.test(chainArg)) throw httpError(400, 'Choose a supported numeric chainId.');
+      if (pageArg !== null && !/^[1-9]\d{0,15}$/.test(pageArg)) throw httpError(400, 'page must be a positive safe integer.');
+      ctx.send(200, functionSearch(q, { ...(chainArg !== null ? { chainId: Number(chainArg) } : {}), ...(pageArg !== null ? { page: Number(pageArg) } : {}) }));
+    },
+  },
   {
     method: 'GET',
     path: /^\/api\/bytecode\/(\d{1,12})\/(0x[0-9a-fA-F]{40})$/,

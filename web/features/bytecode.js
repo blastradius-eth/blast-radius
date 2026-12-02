@@ -28,6 +28,7 @@ import {
 
 import { THRESHOLDS, coverageComplete, offerThreshold, splitList } from './bytecode/logic.js';
 import { codePanel, decompiledLink, forgetCode, installCodeView, wantsDecompiledLink, wireCodePanel } from './bytecode/decompiled.js';
+import './bytecode/functions.js';
 
 addStylesheet(new URL('./bytecode.css', import.meta.url));
 // The Code panel (decompiled code, disassembly, listing): its stylesheet, and the "Decompiled" links of search rows.

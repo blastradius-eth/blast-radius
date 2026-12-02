@@ -143,7 +143,12 @@ const port = await serve();
 
 test('every bytecode route lives under /api/bytecode/ and says what it does', () => {
   const mine = reg.routes().filter((r) => reg.ownerOf(r) === 'feature:bytecode');
-  assert.equal(mine.length, 6, 'detail, selector, stats, backfill, and the code view: disasm, decompile (test/bytecode-decompile-http.test.ts)');
+  const paths = mine.map((route) => route.path.source);
+  for (const example of [
+    `/api/bytecode/1/${A}`, '/api/bytecode/selector/0xa9059cbb', '/api/bytecode/stats',
+    '/api/bytecode/backfill', `/api/bytecode/1/${A}/disasm`, `/api/bytecode/1/${A}/decompile`,
+    '/api/bytecode/function-search',
+  ]) assert.ok(mine.some((route) => route.path.test(example)), `registered route for ${example}; got ${paths.join(', ')}`);
   for (const r of mine) {
     assert.ok(r.describe && r.summary, r.path.source);
     assert.match(r.path.source, /\\\/api\\\/bytecode/);

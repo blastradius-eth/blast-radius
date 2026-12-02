@@ -47,7 +47,7 @@ import { debugOn, type AssetDetail, type At, type Budget } from './types.ts';
 
 export const DEFAULT_HOLDINGS_MAX = 200;
 /** Tokens kept per address from Blockscout (the ones it knows a market for first, then by holder count). */
-const TOKENS_PER_ADDRESS = 50;
+export const TOKENS_PER_ADDRESS = 50;
 /** Without the background service (CLI, tests): share of the adapter's time budget spent on Blockscout discovery. */
 const DISCOVERY_SHARE = 0.65;
 /**

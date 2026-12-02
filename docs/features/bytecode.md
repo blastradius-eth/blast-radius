@@ -14,7 +14,7 @@ comparable, so a disclosure list does not stop at verified source:
 
 Folder: `src/features/bytecode/` (backend), `web/features/bytecode.{js,css}` and `web/features/bytecode/logic.js`
 (browser; the pure helpers, tested under Node), tests `test/bytecode.test.ts`, `test/bytecode-store.test.ts`,
-`test/bytecode-http.test.ts`, `test/bytecode-web.test.ts`, `test/evm-native.test.ts`. The code view (disassembler
+`test/bytecode-http.test.ts`, `test/bytecode-function-search.test.ts`, `test/bytecode-web.test.ts`, `test/evm-native.test.ts`. The code view (disassembler
 and decompiler, see "Code: disassembly and decompiler" below) adds `disasm.ts` (the TypeScript disassembler: the port
 of `evm -d`, and the listing), `cfg.ts` (the control-flow graph), `decompile/` (the decompiler), `decompile-run.ts`
 and `decompile-worker.ts` (running them), the browser's `web/features/bytecode/decompiled.{js,css}`, and
@@ -118,6 +118,12 @@ target; a blueprint's preamble is skipped and its initcode analyzed.
 Each one works alone (it seeds candidates) and combined with core conditions (it narrows them). The surviving rows are
 expanded by the core to clones, proxies and byte-identical unverified copies as usual. Minimal proxies (EIP-1167
 clones, forwarders) are judged by the code they delegate to.
+
+Open **Functions** for a standalone lookup by function name, ABI signature, or four-byte selector. A bare name lists
+known signatures from the built-in dictionary and local cache. Select a signature to browse deployments with that
+selector. The page shows per-chain counts and paginated results from the analyzed index, including recorded links to
+proxy implementations. A shared selector describes an interface and can collide with another signature. Search uses
+stored records through `GET /api/bytecode/function-search`.
 
 - **`selectors`**: `{ selectors: string[] (≤ 32), selectorsMode?: 'all' | 'any' }` (default `all`). Items are
   `0x` + 8 hex digits or signatures, written any way a person would: `function transfer(address to, uint amount)

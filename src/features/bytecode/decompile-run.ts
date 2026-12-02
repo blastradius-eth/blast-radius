@@ -53,8 +53,9 @@ import { canonicalJson } from '../../util/json.ts';
 import { disassemble, pushSize } from './evm.ts';
 import { disasmEvm, type DisasmResult } from './evm-native.ts';
 import { selectorHex } from './selectors.ts';
-import { acceptName, lookupRemote, namesFor } from './signatures.ts';
-import { codeBytes, getAddress, getCode, selectorsOf, type CodeRow } from './store.ts';
+import { acceptName, BUILTIN, lookupRemote, namesFor } from './signatures.ts';
+import { codeBytes, ephemeralCode, getAddress, getCode, selectorsOf, type CodeRow } from './store.ts';
+import { analyzeBytes } from './analyze.ts';
 
 // The decompiler's result (decompile/index.ts). Types only: the module itself is loaded by the worker, never here.
 import type { Decompiled, Fn, StorageVar } from './decompile/index.ts';
@@ -888,7 +889,7 @@ export function checkDecompiled(v: unknown): Decompiled | null {
  */
 function fallbackResult(row: CodeRow, names: Names, why: string, ms: number): Decompiled {
   const language = row.meta_compiler === 'vyper' || row.dispatch.startsWith('vyper') ? 'vyper' : row.meta_compiler === 'solc' || row.dispatch === 'solc' ? 'solidity' : 'unknown';
-  const sels = selectorsOf(row.id).map(selectorHex);
+  const sels = (row.id < 0 ? analyzeBytes(codeBytes(row) ?? new Uint8Array()).selectors : selectorsOf(row.id)).map(selectorHex);
   const lines = [
     '// Decompiled by Blast Radius: NOT COMPLETE.',
     `// The decompiler ${why}, so nothing below is decompiled code.`,
@@ -976,7 +977,7 @@ function writeCache(codeHash: string, version: string, nh: string, d: Decompiled
 type Flight = { timeoutMs: number; started: boolean; p: Promise<Run> };
 const inflight = new Map<string, Flight[]>();
 
-async function run(row: CodeRow, bytes: Uint8Array, names: Names, nh: string, version: string, timeoutMs: number, onStart?: () => void): Promise<Run> {
+async function run(row: CodeRow, bytes: Uint8Array, names: Names, nh: string, version: string, timeoutMs: number, onStart?: () => void, persist = true): Promise<Run> {
   const pool = timeoutMs > decompileTimeoutMs() ? longPool : decompilePool;
   if (!(await acquire(pool, Date.now() + timeoutMs))) throw busy(pool);
   onStart?.();
@@ -1017,7 +1018,7 @@ async function run(row: CodeRow, bytes: Uint8Array, names: Names, nh: string, ve
   } finally {
     release(pool);
   }
-  if (cacheable) writeCache(row.code_hash, version, nh, result, stoppedBy ? STOP_CODE[stoppedBy] : 0, timeoutMs, ms);
+  if (cacheable && persist) writeCache(row.code_hash, version, nh, result, stoppedBy ? STOP_CODE[stoppedBy] : 0, timeoutMs, ms);
   return { ...result, timedOut: stoppedBy === 'time', ...(stoppedBy ? { stoppedBy } : {}), timeoutMs };
 }
 
@@ -1054,6 +1055,49 @@ export async function decompileCached(codeHash: string, opts: { lookupNames?: bo
     f = mine;
   }
   return { ...(await f.p), ...extra, cached: false };
+}
+
+/** Validate a snapshot's raw runtime without creating an indexed code/address record. */
+function runtimeBytes(code: string): Uint8Array {
+  if (typeof code !== 'string' || !/^0x(?:[0-9a-f]{2})*$/i.test(code)) throw httpError(400, 'Runtime bytecode must be even-length 0x-prefixed hex.');
+  const size = (code.length - 2) / 2;
+  if (size > MAX_RUNTIME_CODE) throw httpError(413, `Runtime bytecode exceeds the ${MAX_RUNTIME_CODE}-byte analysis limit.`);
+  return Buffer.from(code.slice(2), 'hex');
+}
+
+/**
+ * Read-only snapshot rendering: the same bounded worker and pools as the indexed decompiler, with dictionary names
+ * only. It never writes the code, latest address state or decompiler cache, and never performs a remote name lookup.
+ */
+export async function decompileRuntime(code: string, opts: { timeoutMs?: number } = {}): Promise<DecompileRun> {
+  const bytes = runtimeBytes(code);
+  const analysis = analyzeBytes(bytes);
+  const codeHash = sha256(bytes);
+  const row = ephemeralCode(codeHash, bytes, analysis);
+  const consts = codeConstants(bytes);
+  const names: Names = { functions: {}, events: {} };
+  for (const selector of new Set([...analysis.selectors, ...consts.selectors])) {
+    const name = BUILTIN.get(selector)?.find((candidate) => acceptName(selector, candidate));
+    if (name) names.functions[selectorHex(selector)] = name;
+  }
+  const events = builtinEvents();
+  for (const topic of consts.topics) {
+    const name = events.get(topic);
+    if (name) names.events[topic] = name;
+  }
+  const version = decompilerVersion();
+  const timeoutMs = clampTimeout(opts.timeoutMs ?? decompileTimeoutMs());
+  const result = await run(row, bytes, names, namesHash(names), version, timeoutMs, undefined, false);
+  return { ...result, codeHash, version, cached: false };
+}
+
+/** The native/port assembly engines and worker limits, applied to raw snapshot bytes without indexing them. */
+export async function disasmRuntime(code: string, format: 'evm' | 'listing' = 'evm', opts: { timeoutMs?: number } = {}): Promise<DisasmResult> {
+  const bytes = runtimeBytes(code);
+  const codeHash = sha256(bytes);
+  const timeoutMs = clampTimeout(opts.timeoutMs ?? decompileTimeoutMs());
+  if (format === 'listing') return { text: await portText(codeHash, bytes, 'listing', timeoutMs), via: 'port' };
+  return disasmEvm(hexOf(bytes), () => portText(codeHash, bytes, 'evm', timeoutMs));
 }
 
 /** Cache counts for stats and the docs' measurements: results per version, their size, and how many are partial. */
