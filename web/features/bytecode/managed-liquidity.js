@@ -50,7 +50,7 @@ export function mountManagedLiquidity(host, { selector, chainId }) {
         <button class="primary" type="submit">Sign in</button>
         <p data-managed-lp-login-status role="status" class="hint"></p>
       </form>
-      <p class="hint managed-lp-token-help"><a href="https://t.me/blastedjackal" target="_blank" rel="noopener noreferrer">DM us on Telegram for a token</a></p>`);
+      <p class="hint managed-lp-token-help"><a href="https://t.me/theblastedjackal" target="_blank" rel="noopener noreferrer">DM us on Telegram for a token</a></p>`);
   }
 
   async function load() {
