@@ -46,7 +46,7 @@ a.function-explorer-address { text-decoration: underline; text-underline-offset:
 .managed-lp-table { min-width: 600px; }
 .managed-lp-positions, .managed-lp-token-help { margin-top: 6px; font-size: 13px; }
 .managed-lp-positions li { overflow-wrap: anywhere; }
-.managed-lp-token-help > summary, .managed-lp-positions > summary { cursor: pointer; }
+.managed-lp-positions > summary { cursor: pointer; }
 @media (max-width: 640px) {
   .function-search-fields { gap: 6px; }
   .function-search-fields input { font-size: 16px; }

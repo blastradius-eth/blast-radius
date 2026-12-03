@@ -50,9 +50,7 @@ export function mountManagedLiquidity(host, { selector, chainId }) {
         <button class="primary" type="submit">Sign in</button>
         <p data-managed-lp-login-status role="status" class="hint"></p>
       </form>
-      <details class="managed-lp-token-help"><summary>Get a token</summary>
-        <p class="hint">Ask the server operator for an LP viewer token. Operators can generate one with <code>openssl rand -hex 32</code> and set <code>BLAST_LP_VIEWER_TOKEN</code> in the protected service environment. The viewer token gives read-only access to saved observations.</p>
-      </details>`);
+      <p class="hint managed-lp-token-help"><a href="https://t.me/blastedjackal" target="_blank" rel="noopener noreferrer">DM us on Telegram for a token</a></p>`);
   }
 
   async function load() {
