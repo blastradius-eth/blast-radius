@@ -34,6 +34,12 @@
 .lp-pools-empty { padding: 12px 0; color: var(--muted); }
 .lp-pools-empty p { max-width: 680px; }
 .lp-pools-source { margin-top: 15px; }
+.lp-pools-inline .lp-pools-heading { margin-bottom: 12px; }
+.lp-pools-inline .lp-pools-heading h2 { font-size: 19px; margin-bottom: 4px; }
+.lp-pools-inline-coverage { margin: 12px 0; }
+.lp-pools-inline-coverage summary { color: var(--muted); font-size: 13px; cursor: pointer; }
+.lp-pools-inline .tablewrap { max-height: min(42vh, 360px); overflow: auto; }
+.lp-pools-inline .lp-pools-table thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 @media (max-width: 1000px) {
   .lp-pools-filter-row { grid-template-columns: 200px minmax(0, 1fr); }
   .lp-pools-filter-row > button { justify-self: start; }

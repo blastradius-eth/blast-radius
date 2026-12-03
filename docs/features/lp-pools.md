@@ -1,6 +1,6 @@
 # Public LP ranking
 
-Open **LP Pools** or `#/lp-pools` while signed out. The page loads the public ranking in descending USD liquidity order. Filter by chain, by a token like `CRV`, or by a pair like `USDC/DAI`. Pair order is interchangeable, and pools with additional assets can match.
+Open **Functions** or `#/functions`. The **Public LP ranking** appears beneath the search form and loads automatically while signed out, in descending USD liquidity order. The **LP Pools** view also opens the full-size ranking. Filter by chain, by a token like `CRV`, or by a pair like `USDC/DAI`. Pair order is interchangeable, and pools with additional assets can match.
 
 The sample covers configured CRV, USDC, DAI, WETH and WBTC pairs on Ethereum, Arbitrum One, OP Mainnet, Base and Polygon PoS. It checks canonical Uniswap V2 and V3 factories and targeted no-hook Uniswap V4 pools, including native ETH pairs on ETH-native networks. Ethereum Curve 3pool adds DAI, USDC and USDT. The service measures up to 12 V4 candidates per chain and caches up to 100 ranked pools per chain. [Uniswap deployments](https://developers.uniswap.org/deployments.json) · [Curve MetaRegistry](https://docs.curve.finance/developer/integration/metaregistry/)
 

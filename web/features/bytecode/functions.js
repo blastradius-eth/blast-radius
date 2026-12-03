@@ -1,7 +1,7 @@
-// Public ABI interface discovery from the already-analyzed local index. This view makes no contract/RPC requests.
+// Public ABI interface discovery from the already-analyzed local index. The public pool panel loads its own market snapshot.
 import { $, addStylesheet, api, chainBadge, chainName, copyAndToast, html, num, registerView, replaceRoute, setBusy, setHTML, views } from '../../lib.js';
 import { FUNCTION_SEARCH_CHAINS, functionChainCounts, functionExplorerAddress, functionSearchHref, functionSearchPage, functionSearchParams, functionSearchUrl } from './function-search-logic.js';
-import { mountRecordedLiquidity } from './function-liquidity.js';
+import { mountPublicPoolRanking } from '../lp-pools/panel.js';
 
 addStylesheet(new URL('../function-search.css', import.meta.url));
 registerView({ id: 'functions', title: 'Function Search', nav: 'Functions', order: 17, render });
@@ -10,11 +10,11 @@ const MATCH_LABELS = { direct: 'Direct deployment', clone: 'Clone', proxy: 'Prox
 const live = (state) => !state.life.signal.aborted && state.el.isConnected;
 
 function render(el, params) {
-  const state = { el, life: new AbortController(), request: null, sequence: 0, active: null, globalCounts: new Map(), liquidity: null };
+  const state = { el, life: new AbortController(), request: null, sequence: 0, active: null, globalCounts: new Map() };
+  const showPoolRanking = views().some((view) => view.id === 'lp-pools');
   const initialChain = params.query.get('chainId') || '';
   setHTML(el, html`<div class="function-search-page">
-    <header class="function-search-heading"><h1 class="page-title">Function Search</h1><p class="lede">Find indexed deployments that share a public ABI selector. Search a function name, an exact signature, or a 4-byte selector.</p>
-      ${views().some((view) => view.id === 'lp-pools') ? html`<p><a href="#/lp-pools">Browse the public LP ranking</a></p>` : ''}</header>
+    <header class="function-search-heading"><h1 class="page-title">Function Search</h1><p class="lede">Find indexed deployments that share a public ABI selector. Search a function name, an exact signature, or a 4-byte selector.</p></header>
     <form class="card function-search-form" data-function-search-form>
       <div class="function-search-fields"><label class="field"><span class="lbl">Function name, ABI signature, or 0x selector</span><input type="text" name="function-query" data-function-query required maxlength="300" autocomplete="off" spellcheck="false" value="${params.query.get('q') || ''}" placeholder="transfer, transfer(address,uint256), or 0xa9059cbb" /></label>
         <label class="field"><span class="lbl">Chain</span><select name="function-chain" data-function-chain><option value="">All five supported chains</option>${FUNCTION_SEARCH_CHAINS.map((id) => html`<option value="${id}" ${String(id) === initialChain ? html`selected` : ''}>${chainName(id)}</option>`)}</select></label>
@@ -23,6 +23,7 @@ function render(el, params) {
       <p class="hint">Use 0x plus 8 hex digits for a selector. Try <button type="button" class="link mono" data-function-example="0x70a08231">0x70a08231</button> in the selected chain scope.</p>
       <div class="function-search-status" data-function-status role="status" aria-live="polite"></div>
     </form>
+    ${showPoolRanking ? html`<section class="function-search-pools" data-function-pool-ranking aria-labelledby="function-lp-ranking-title"></section>` : ''}
     <section class="function-search-results" data-function-results aria-busy="false"></section>
   </div>`);
 
@@ -32,13 +33,12 @@ function render(el, params) {
   const results = $('[data-function-results]', el);
   const status = $('[data-function-status]', el);
   const submit = $('[data-function-submit]', el);
+  const stopPoolRanking = showPoolRanking ? mountPublicPoolRanking($('[data-function-pool-ranking]', el), { inline: true }) : null;
 
   function invalidate(text = '') {
     state.sequence++;
     state.request?.abort();
     state.request = null;
-    state.liquidity?.stop();
-    state.liquidity = null;
     setBusy(submit, false);
     results.setAttribute('aria-busy', 'false');
     setHTML(results, '');
@@ -50,8 +50,6 @@ function render(el, params) {
     try { request = functionSearchParams(q, chainId, page); }
     catch (e) { invalidate(); setHTML(status, html`<p class="err-text" role="alert">${e.message}</p>`); return; }
     state.request?.abort();
-    state.liquidity?.stop();
-    state.liquidity = null;
     const own = ++state.sequence;
     const controller = new AbortController();
     state.request = controller;
@@ -77,7 +75,6 @@ function render(el, params) {
         state.globalCounts.set(key, counts);
         if (state.globalCounts.size > 8) state.globalCounts.delete(state.globalCounts.keys().next().value);
         renderMatches(results, data, request, counts);
-        state.liquidity = mountRecordedLiquidity($('[data-function-liquidity]', results), { selector: data.selector, chainId: request.chainId, signal: state.life.signal });
         const info = functionSearchPage(data);
         status.textContent = info.total ? `${num(info.total)} indexed deployment${info.total === 1 ? '' : 's'} share ${data.selector}. Page ${num(info.page)} of ${num(info.pages)}.` : `No indexed deployments with selector ${data.selector} in the selected scope.`;
       }
@@ -111,7 +108,7 @@ function render(el, params) {
   }, { signal: state.life.signal });
 
   if (params.query.get('q')) void search(params.query.get('q'), initialChain, params.query.get('page') || 1);
-  return () => { state.life.abort(); state.request?.abort(); state.liquidity?.stop(); state.sequence++; };
+  return () => { state.life.abort(); state.request?.abort(); stopPoolRanking?.(); state.sequence++; };
 }
 
 function renderSignatures(host, data) {
@@ -141,7 +138,6 @@ function renderMatches(host, data, scope, counts) {
     </div>
     ${counts.cached || counts.total === null ? html`<p class="hint small">${counts.cached ? 'Counts outside the selected chain come from earlier local results. ' : ''}${counts.total === null ? 'Some chain counts are not loaded. Choose All to load the complete local counts.' : ''}</p>` : ''}
     ${coverageHtml(data.coverage)}
-    <section class="function-liquidity" data-function-liquidity></section>
     ${rows.length ? html`<div class="tablewrap"><table class="simple function-search-table"><thead><tr><th>Chain</th><th>Deployment</th><th>Interface location</th><th>Implementation</th></tr></thead><tbody>${rows.map((row) => html`<tr><td>${chainBadge(row.chainId)}</td><td>${row.name ? html`<strong class="function-search-name">${row.name}</strong>` : ''}<div class="function-search-address">${functionExplorerAddress(row.chainId, row.address)}<button type="button" class="link" data-function-copy="${row.address}" aria-label="${`Copy deployment address ${row.address}`}">Copy</button></div></td><td>${MATCH_LABELS[row.match] || row.match}</td><td>${row.implementation ? html`<div class="function-search-address">${functionExplorerAddress(row.chainId, row.implementation)}<button type="button" class="link" data-function-copy="${row.implementation}" aria-label="${`Copy implementation address ${row.implementation}`}">Copy</button></div>` : html`<span class="faint">—</span>`}</td></tr>`)}</tbody></table></div>` : html`<p class="function-search-empty">${info.total ? 'This page has no rows. Use the pagination controls to return to the indexed results.' : 'No deployments in the selected scope have this selector in the analyzed index. Other deployments may be absent from the local analysis.'}</p>`}
     ${info.total > info.pageSize || info.page > 1 ? html`<nav class="function-search-pagination" aria-label="Function search result pages"><span class="hint">${rows.length ? `${num(info.first)}–${num(info.last)} of ${num(info.total)}` : `Page ${num(info.page)} has no rows`}</span><div class="pager">${info.previous !== null ? html`<button type="button" class="ghost" data-function-page="${info.previous}">Previous</button>` : ''}<span class="pageof">Page ${num(info.page)} of ${num(info.pages)}</span>${info.next !== null ? html`<button type="button" class="ghost" data-function-page="${info.next}">Next</button>` : ''}</div></nav>` : ''}
   </section>`);
