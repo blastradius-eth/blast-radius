@@ -1,6 +1,7 @@
 // Public ABI interface discovery from the already-analyzed local index. This view makes no contract/RPC requests.
 import { $, addStylesheet, api, chainBadge, chainName, copyAndToast, html, num, registerView, replaceRoute, setBusy, setHTML } from '../../lib.js';
-import { FUNCTION_SEARCH_CHAINS, functionSearchHref, functionSearchPage, functionSearchParams, functionSearchUrl } from './function-search-logic.js';
+import { FUNCTION_SEARCH_CHAINS, functionChainCounts, functionExplorerAddress, functionSearchHref, functionSearchPage, functionSearchParams, functionSearchUrl } from './function-search-logic.js';
+import { mountRecordedLiquidity } from './function-liquidity.js';
 
 addStylesheet(new URL('../function-search.css', import.meta.url));
 registerView({ id: 'functions', title: 'Function Search', nav: 'Functions', order: 17, render });
@@ -9,7 +10,7 @@ const MATCH_LABELS = { direct: 'Direct deployment', clone: 'Clone', proxy: 'Prox
 const live = (state) => !state.life.signal.aborted && state.el.isConnected;
 
 function render(el, params) {
-  const state = { el, life: new AbortController(), request: null, sequence: 0, active: null };
+  const state = { el, life: new AbortController(), request: null, sequence: 0, active: null, globalCounts: new Map(), liquidity: null };
   const initialChain = params.query.get('chainId') || '';
   setHTML(el, html`<div class="function-search-page">
     <header class="function-search-heading"><h1 class="page-title">Function Search</h1><p class="lede">Find indexed deployments that share a public ABI selector. Search a function name, an exact signature, or a 4-byte selector.</p></header>
@@ -35,6 +36,8 @@ function render(el, params) {
     state.sequence++;
     state.request?.abort();
     state.request = null;
+    state.liquidity?.stop();
+    state.liquidity = null;
     setBusy(submit, false);
     results.setAttribute('aria-busy', 'false');
     setHTML(results, '');
@@ -46,6 +49,8 @@ function render(el, params) {
     try { request = functionSearchParams(q, chainId, page); }
     catch (e) { invalidate(); setHTML(status, html`<p class="err-text" role="alert">${e.message}</p>`); return; }
     state.request?.abort();
+    state.liquidity?.stop();
+    state.liquidity = null;
     const own = ++state.sequence;
     const controller = new AbortController();
     state.request = controller;
@@ -65,7 +70,13 @@ function render(el, params) {
         renderSignatures(results, data);
         status.textContent = `${data.signatures?.length || 0} locally known signature${data.signatures?.length === 1 ? '' : 's'} listed. Choose an exact signature to find indexed deployments.`;
       } else {
-        renderMatches(results, data);
+        const key = String(data.selector).toLowerCase();
+        const counts = functionChainCounts(data, request.chainId, state.globalCounts.get(key));
+        state.globalCounts.delete(key);
+        state.globalCounts.set(key, counts);
+        if (state.globalCounts.size > 8) state.globalCounts.delete(state.globalCounts.keys().next().value);
+        renderMatches(results, data, request, counts);
+        state.liquidity = mountRecordedLiquidity($('[data-function-liquidity]', results), { selector: data.selector, chainId: request.chainId, signal: state.life.signal });
         const info = functionSearchPage(data);
         status.textContent = info.total ? `${num(info.total)} indexed deployment${info.total === 1 ? '' : 's'} share ${data.selector}. Page ${num(info.page)} of ${num(info.pages)}.` : `No indexed deployments with selector ${data.selector} in the selected scope.`;
       }
@@ -94,11 +105,12 @@ function render(el, params) {
     if (!button || !results.contains(button)) return;
     if (button.hasAttribute('data-function-signature')) void search(button.dataset.functionSignature, chain.value, 1, true);
     if (button.hasAttribute('data-function-page') && state.active) void search(state.active.q, state.active.chainId, Number(button.dataset.functionPage), true);
+    if (button.hasAttribute('data-function-chain-pill') && state.active) void search(state.active.q, button.dataset.functionChainPill, 1, true);
     if (button.hasAttribute('data-function-copy')) void copyAndToast(button.dataset.functionCopy);
   }, { signal: state.life.signal });
 
   if (params.query.get('q')) void search(params.query.get('q'), initialChain, params.query.get('page') || 1);
-  return () => { state.life.abort(); state.request?.abort(); state.sequence++; };
+  return () => { state.life.abort(); state.request?.abort(); state.liquidity?.stop(); state.sequence++; };
 }
 
 function renderSignatures(host, data) {
@@ -116,15 +128,20 @@ function coverageHtml(coverage) {
   return html`<p class="function-search-coverage hint ${partial ? 'warn-text' : ''}">${partial ? 'Local index coverage is partial.' : 'Local analysis coverage is complete for the recorded scope.'} ${num(coverage.unanalyzed || 0)} unanalyzed · ${num(coverage.unchecked || 0)} unchecked · ${num(coverage.stale || 0)} stale records. The cached index is used as recorded.</p>`;
 }
 
-function renderMatches(host, data) {
+function renderMatches(host, data, scope, counts) {
   const info = functionSearchPage(data);
   const rows = Array.isArray(data.rows) ? data.rows : [];
   setHTML(host, html`<section class="card function-search-panel"><div class="function-search-result-heading"><h2 data-function-result-title tabindex="-1">${num(info.total)} indexed deployment${info.total === 1 ? '' : 's'}</h2><span class="badge">Shared selector</span></div>
     <dl class="function-search-meta"><dt>Selector</dt><dd class="mono">${data.selector}</dd>${data.signature ? html`<dt>ABI signature</dt><dd class="mono">${data.signature}</dd>` : ''}</dl>
     <p class="notice">These deployments share a selector in the recorded local analysis. Selectors can collide; code behavior requires review${data.signature ? '.' : '. No unique signature is known locally for this selector.'}</p>
-    ${(data.byChain || []).length ? html`<div class="function-search-chain-counts" aria-label="Indexed deployment counts by chain">${data.byChain.map((c) => html`<span>${chainBadge(c.chainId)} <strong>${num(c.count)}</strong></span>`)}</div>` : ''}
+    <div class="function-search-chain-counts" role="group" aria-label="Filter indexed deployments by chain">
+      <button type="button" class="function-chain-pill" data-function-chain-pill="" aria-pressed="${scope.chainId === null}" aria-label="${`All supported chains: ${counts.total === null ? 'count not loaded' : `${num(counts.total)} indexed deployments`}`}">All <strong>${counts.total === null ? '—' : num(counts.total)}</strong></button>
+      ${FUNCTION_SEARCH_CHAINS.map((id) => html`<button type="button" class="function-chain-pill" data-function-chain-pill="${id}" aria-pressed="${scope.chainId === id}" aria-label="${`${chainName(id)}: ${counts.counts[id] === null ? 'count not loaded' : `${num(counts.counts[id])} indexed deployments`}`}">${chainBadge(id)} <strong>${counts.counts[id] === null ? '—' : num(counts.counts[id])}</strong></button>`)}
+    </div>
+    ${counts.cached || counts.total === null ? html`<p class="hint small">${counts.cached ? 'Counts outside the selected chain come from earlier local results. ' : ''}${counts.total === null ? 'Some chain counts are not loaded. Choose All to load the complete local counts.' : ''}</p>` : ''}
     ${coverageHtml(data.coverage)}
-    ${rows.length ? html`<div class="tablewrap"><table class="simple function-search-table"><thead><tr><th>Chain</th><th>Deployment</th><th>Interface location</th><th>Implementation</th></tr></thead><tbody>${rows.map((row) => html`<tr><td>${chainBadge(row.chainId)}</td><td>${row.name ? html`<strong class="function-search-name">${row.name}</strong>` : ''}<div class="function-search-address"><span class="mono">${row.address}</span><button type="button" class="link" data-function-copy="${row.address}" aria-label="${`Copy deployment address ${row.address}`}">Copy</button></div></td><td>${MATCH_LABELS[row.match] || row.match}</td><td>${row.implementation ? html`<div class="function-search-address"><span class="mono">${row.implementation}</span><button type="button" class="link" data-function-copy="${row.implementation}" aria-label="${`Copy implementation address ${row.implementation}`}">Copy</button></div>` : html`<span class="faint">—</span>`}</td></tr>`)}</tbody></table></div>` : html`<p class="function-search-empty">${info.total ? 'This page has no rows. Use the pagination controls to return to the indexed results.' : 'No deployments in the selected scope have this selector in the analyzed index. Other deployments may be absent from the local analysis.'}</p>`}
+    <section class="function-liquidity" data-function-liquidity></section>
+    ${rows.length ? html`<div class="tablewrap"><table class="simple function-search-table"><thead><tr><th>Chain</th><th>Deployment</th><th>Interface location</th><th>Implementation</th></tr></thead><tbody>${rows.map((row) => html`<tr><td>${chainBadge(row.chainId)}</td><td>${row.name ? html`<strong class="function-search-name">${row.name}</strong>` : ''}<div class="function-search-address">${functionExplorerAddress(row.chainId, row.address)}<button type="button" class="link" data-function-copy="${row.address}" aria-label="${`Copy deployment address ${row.address}`}">Copy</button></div></td><td>${MATCH_LABELS[row.match] || row.match}</td><td>${row.implementation ? html`<div class="function-search-address">${functionExplorerAddress(row.chainId, row.implementation)}<button type="button" class="link" data-function-copy="${row.implementation}" aria-label="${`Copy implementation address ${row.implementation}`}">Copy</button></div>` : html`<span class="faint">—</span>`}</td></tr>`)}</tbody></table></div>` : html`<p class="function-search-empty">${info.total ? 'This page has no rows. Use the pagination controls to return to the indexed results.' : 'No deployments in the selected scope have this selector in the analyzed index. Other deployments may be absent from the local analysis.'}</p>`}
     ${info.total > info.pageSize || info.page > 1 ? html`<nav class="function-search-pagination" aria-label="Function search result pages"><span class="hint">${rows.length ? `${num(info.first)}–${num(info.last)} of ${num(info.total)}` : `Page ${num(info.page)} has no rows`}</span><div class="pager">${info.previous !== null ? html`<button type="button" class="ghost" data-function-page="${info.previous}">Previous</button>` : ''}<span class="pageof">Page ${num(info.page)} of ${num(info.pages)}</span>${info.next !== null ? html`<button type="button" class="ghost" data-function-page="${info.next}">Next</button>` : ''}</div></nav>` : ''}
   </section>`);
 }

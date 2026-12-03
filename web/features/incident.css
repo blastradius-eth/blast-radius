@@ -13,6 +13,7 @@
 .incident-inventory-list details { font-size: 12px; margin-top: 4px; }
 .incident-inventory-list details ul { padding-left: 16px; }
 .incident-inventory-entry { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; }
+.incident-inventory-entry-actions { display: inline-flex; gap: 7px; }
 .incident-inventory-add { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
 .incident-inventory-add h3 { font-size: 14px; margin-bottom: 12px; }
 .incident-inventory-add .field { margin-bottom: 10px; }

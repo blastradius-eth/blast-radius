@@ -1,12 +1,16 @@
 import { $, api, chainBadge, chainName, html, num, setHTML, short } from '../../lib.js';
-import { INVENTORY_CHAINS, inventoryCounts, normalizeInventory, parseHeldTokens, parseInventoryImport, sameInventory } from './inventory.js';
+import { INVENTORY_CHAINS, inventoryCounts, normalizeInventory, parseHeldTokens, parseInventoryImport, parseMarketQuoteTokens, sameInventory } from './inventory.js';
+
+const deploymentKey = (entry) => `${entry.chainId}:${entry.address}`;
 
 /** Local draft + explicit save. The parent receives saved scope separately from unsaved edits. */
 export function mountInventoryEditor(host, { signal, onChange = () => {} } = {}) {
   const state = {
     saved: null, draft: [], source: 'empty', dirty: false, loading: false, saving: false,
-    loadError: '', revision: 0, readVersion: 0, limits: { maxDeployments: 100, maxHeldTokens: 24 },
+    loadError: '', revision: 0, readVersion: 0,
+    limits: { maxDeployments: 100, maxHeldTokens: 24, maxMarketQuoteTokens: 8 },
   };
+  let editingKey = null;
   const live = () => !signal?.aborted && host.isConnected;
   const error = (e) => setHTML($('[data-inventory-status]', host), html`<p class="err-text" role="alert">${e?.message || String(e)}</p>`);
   const notify = () => onChange({ ...state, entries: state.saved });
@@ -21,18 +25,33 @@ export function mountInventoryEditor(host, { signal, onChange = () => {} } = {})
     <button type="button" class="link" data-inventory-retry hidden>Retry loading saved inventory</button>
     <div class="incident-inventory-list" data-inventory-list></div>
     <form class="incident-inventory-add" data-inventory-add>
-      <h3>Add a deployment</h3>
+      <h3 data-inventory-form-title>Add a deployment</h3>
       <label class="field"><span class="lbl">Chain</span><select name="chainId">${INVENTORY_CHAINS.map((id) => html`<option value="${id}">${chainName(id)}</option>`)}</select></label>
       <label class="field"><span class="lbl">Deployment address</span><input type="text" name="address" class="mono" required pattern="0x[0-9a-fA-F]{40}" maxlength="42" autocomplete="off" spellcheck="false" placeholder="0x…" /></label>
       <label class="field"><span class="lbl">Held-token candidates <small>optional</small></span><textarea name="heldTokens" rows="2" maxlength="1100" spellcheck="false" placeholder="Token addresses, separated by commas or new lines"></textarea></label>
-      <p class="hint small">Optional token candidates help check LP positions held by this deployment. Historical balances and backing are verified during the review.</p>
-      <button type="submit" class="ghost">Add to draft</button>
+      <p class="hint small">Check these token balances for LP positions held by the deployment.</p>
+      <label class="field"><span class="lbl">Additional pairing tokens <small>optional</small></span><textarea name="marketQuoteTokens" rows="2" maxlength="400" spellcheck="false" placeholder="Pairing-token addresses, separated by commas or new lines"></textarea></label>
+      <p class="hint small">Add tokens such as CRV to look for pools pairing them with this deployment’s token in supported venues.</p>
+      <div class="incident-actions"><button type="submit" class="ghost" data-inventory-apply>Add to draft</button><button type="button" class="link" data-inventory-edit-cancel hidden>Cancel edit</button></div>
     </form>
     <details class="incident-inventory-import"><summary>Import inventory JSON</summary>
-      <p class="hint small">An array of entries with numeric chainId, address, and optional heldTokens. Import replaces the draft; save to apply it.</p>
-      <label class="field"><span class="sr-only">Inventory JSON</span><textarea rows="5" maxlength="200000" spellcheck="false" data-inventory-json placeholder='[{"chainId":1,"address":"0x…","heldTokens":[]}]'></textarea></label>
+      <p class="hint small">An array of entries with numeric chainId and address, plus optional heldTokens and marketQuoteTokens. Import replaces the draft. Save to apply it.</p>
+      <label class="field"><span class="sr-only">Inventory JSON</span><textarea rows="5" maxlength="200000" spellcheck="false" data-inventory-json placeholder='[{"chainId":1,"address":"0x…","marketQuoteTokens":[]}]'></textarea></label>
       <button type="button" class="ghost" data-inventory-import>Replace draft with JSON</button>
     </details>`);
+
+  const form = $('[data-inventory-add]', host);
+
+  function showForm(entry = null) {
+    editingKey = entry ? deploymentKey(entry) : null;
+    if (entry) form.elements.chainId.value = String(entry.chainId);
+    form.elements.address.value = entry?.address || '';
+    form.elements.heldTokens.value = entry?.heldTokens.join('\n') || '';
+    form.elements.marketQuoteTokens.value = entry?.marketQuoteTokens?.join('\n') || '';
+    $('[data-inventory-form-title]', form).textContent = entry ? 'Edit deployment' : 'Add a deployment';
+    $('[data-inventory-apply]', form).textContent = entry ? 'Update draft' : 'Add to draft';
+    $('[data-inventory-edit-cancel]', form).hidden = !entry;
+  }
 
   function paint() {
     if (!live()) return;
@@ -40,7 +59,7 @@ export function mountInventoryEditor(host, { signal, onChange = () => {} } = {})
       : state.loadError ? 'The prior inventory could not be loaded. You can save a valid list here to replace it.'
         : state.source === 'environment' ? 'Using the instance’s initial inventory. Save changes to manage it here.'
           : state.source === 'saved' ? 'Saved on this instance. New reviews use this list.' : 'No approved deployments saved yet.';
-    $('[data-inventory-source]', host).textContent = `${source} Limit: ${state.limits.maxDeployments} deployments, ${state.limits.maxHeldTokens} token candidates each.`;
+    $('[data-inventory-source]', host).textContent = `${source} Limit: ${state.limits.maxDeployments} deployments, with up to ${state.limits.maxHeldTokens} held-token candidates and ${state.limits.maxMarketQuoteTokens} additional pairing tokens each.`;
     const counts = inventoryCounts(state.draft);
     setHTML($('[data-inventory-counts]', host), html`${INVENTORY_CHAINS.map((id) => html`<span>${chainBadge(id)} ${num(counts[id])}</span>`)}`);
     $('[data-inventory-dirty]', host).textContent = state.dirty ? 'Unsaved changes' : `${num(state.draft.length)} ${state.source === 'environment' ? 'configured' : 'saved'}`;
@@ -52,8 +71,9 @@ export function mountInventoryEditor(host, { signal, onChange = () => {} } = {})
     $('[data-inventory-retry]', host).hidden = !state.loadError || state.loading || state.saving;
     const list = $('[data-inventory-list]', host);
     setHTML(list, state.draft.length ? html`<ul>${state.draft.map((entry) => html`<li>
-      <div class="incident-inventory-entry"><span>${chainBadge(entry.chainId)} <span class="mono" title="${entry.address}">${short(entry.address)}</span></span><button type="button" class="link" data-inventory-remove="${entry.chainId}:${entry.address}" aria-label="${`Remove ${entry.address} on ${chainName(entry.chainId)}`}">Remove</button></div>
+      <div class="incident-inventory-entry"><span>${chainBadge(entry.chainId)} <span class="mono" title="${entry.address}">${short(entry.address)}</span></span><span class="incident-inventory-entry-actions"><button type="button" class="link" data-inventory-edit="${deploymentKey(entry)}" aria-label="${`Edit ${entry.address} on ${chainName(entry.chainId)}`}">Edit</button><button type="button" class="link" data-inventory-remove="${deploymentKey(entry)}" aria-label="${`Remove ${entry.address} on ${chainName(entry.chainId)}`}">Remove</button></span></div>
       ${entry.heldTokens.length ? html`<details><summary>${num(entry.heldTokens.length)} held-token candidate${entry.heldTokens.length === 1 ? '' : 's'}</summary><ul class="mono">${entry.heldTokens.map((token) => html`<li>${token}</li>`)}</ul></details>` : ''}
+      ${entry.marketQuoteTokens?.length ? html`<details><summary>${num(entry.marketQuoteTokens.length)} additional pairing token${entry.marketQuoteTokens.length === 1 ? '' : 's'}</summary><ul class="mono">${entry.marketQuoteTokens.map((token) => html`<li>${token}</li>`)}</ul></details>` : ''}
     </li>`)}</ul>` : html`<p class="hint">Add the deployments to check, then save this inventory. You can load the incident’s historical code first.</p>`);
     notify();
   }
@@ -70,6 +90,7 @@ export function mountInventoryEditor(host, { signal, onChange = () => {} } = {})
     state.limits = {
       maxDeployments: Number.isSafeInteger(data.maxDeployments) && data.maxDeployments > 0 ? Math.min(100, data.maxDeployments) : 100,
       maxHeldTokens: Number.isSafeInteger(data.maxHeldTokens) && data.maxHeldTokens > 0 ? Math.min(24, data.maxHeldTokens) : 24,
+      maxMarketQuoteTokens: Number.isSafeInteger(data.maxMarketQuoteTokens) && data.maxMarketQuoteTokens > 0 ? Math.min(8, data.maxMarketQuoteTokens) : 8,
     };
   }
 
@@ -122,19 +143,19 @@ export function mountInventoryEditor(host, { signal, onChange = () => {} } = {})
     finally { if (live()) { state.saving = false; paint(); } }
   }
 
-  $('[data-inventory-add]', host).addEventListener('submit', (e) => {
+  form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const form = e.currentTarget;
     const fields = new FormData(form);
     try {
       const entry = {
         chainId: Number(fields.get('chainId')), address: String(fields.get('address') || '').trim(),
         heldTokens: parseHeldTokens(fields.get('heldTokens'), state.limits.maxHeldTokens),
+        marketQuoteTokens: parseMarketQuoteTokens(fields.get('marketQuoteTokens'), state.limits.maxMarketQuoteTokens),
       };
-      changeDraft([...state.draft, entry], 'Deployment added to the draft. Save the inventory to include it in a review.');
-      $('[name="address"]', form).value = '';
-      $('[name="heldTokens"]', form).value = '';
-      $('[name="address"]', form).focus();
+      const entries = editingKey ? state.draft.map((item) => deploymentKey(item) === editingKey ? entry : item) : [...state.draft, entry];
+      changeDraft(entries, `Deployment ${editingKey ? 'updated' : 'added'} in the draft. Save the inventory to use it in a review.`);
+      showForm();
+      form.elements.address.focus();
     } catch (e) { error(e); }
   }, { signal });
 
@@ -143,10 +164,24 @@ export function mountInventoryEditor(host, { signal, onChange = () => {} } = {})
     if (!b || !host.contains(b)) return;
     if (b.hasAttribute('data-inventory-save')) void save();
     if (b.hasAttribute('data-inventory-retry')) void load();
-    if (b.hasAttribute('data-inventory-discard') && state.saved !== null) changeDraft(state.saved, 'Unsaved inventory changes discarded.');
-    if (b.hasAttribute('data-inventory-remove')) changeDraft(state.draft.filter((entry) => `${entry.chainId}:${entry.address}` !== b.dataset.inventoryRemove), 'Deployment removed from the draft. Save the inventory to apply this change.');
+    if (b.hasAttribute('data-inventory-discard') && state.saved !== null) {
+      changeDraft(state.saved, 'Unsaved inventory changes discarded.');
+      showForm();
+    }
+    if (b.hasAttribute('data-inventory-edit')) {
+      const entry = state.draft.find((item) => deploymentKey(item) === b.dataset.inventoryEdit);
+      if (entry) { showForm(entry); form.elements.marketQuoteTokens.focus(); }
+    }
+    if (b.hasAttribute('data-inventory-edit-cancel')) { showForm(); form.elements.address.focus(); }
+    if (b.hasAttribute('data-inventory-remove')) {
+      changeDraft(state.draft.filter((entry) => deploymentKey(entry) !== b.dataset.inventoryRemove), 'Deployment removed from the draft. Save the inventory to apply this change.');
+      if (editingKey === b.dataset.inventoryRemove) showForm();
+    }
     if (b.hasAttribute('data-inventory-import')) {
-      try { changeDraft(parseInventoryImport($('[data-inventory-json]', host).value, state.limits), 'JSON imported into the draft. Save the inventory to apply it.'); }
+      try {
+        changeDraft(parseInventoryImport($('[data-inventory-json]', host).value, state.limits), 'JSON imported into the draft. Save the inventory to apply it.');
+        showForm();
+      }
       catch (e) { error(e); }
     }
   }, { signal });

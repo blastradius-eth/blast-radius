@@ -4,15 +4,17 @@ import { now, stmt } from '../../db/db.ts';
 
 export const MAX_DEPLOYMENTS = 100;
 export const MAX_HELD_TOKENS = 24;
+export const MAX_MARKET_QUOTE_TOKENS = 8;
 export const ADDRESS = /^0x[0-9a-f]{40}$/i;
 
-export type ManagedDeployment = { chainId: number; address: string; heldTokens: string[] };
+export type ManagedDeployment = { chainId: number; address: string; heldTokens: string[]; marketQuoteTokens?: string[] };
 export class InventoryValidationError extends Error {}
 export type InventoryState = {
   entries: ManagedDeployment[];
   source: 'saved' | 'environment' | 'empty';
   maxDeployments: number;
   maxHeldTokens: number;
+  maxMarketQuoteTokens: number;
 };
 
 export const INVENTORY_MIGRATION: Migration = {
@@ -34,17 +36,23 @@ export function validateInventoryEntries(items: unknown): ManagedDeployment[] {
   const seen = new Set<string>();
   return items.map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new InventoryValidationError('Invalid incident inventory entry.');
-    const { chainId, address, heldTokens = [] } = item;
+    const { chainId, address, heldTokens = [], marketQuoteTokens = [] } = item;
     if (!isChainId(chainId) || typeof address !== 'string' || !ADDRESS.test(address)
       || !Array.isArray(heldTokens) || heldTokens.length > MAX_HELD_TOKENS
       || heldTokens.some((token) => typeof token !== 'string' || !ADDRESS.test(token))) {
       throw new InventoryValidationError('Each incident inventory entry needs a supported chainId, an address, and at most 24 heldTokens.');
     }
+    if (!Array.isArray(marketQuoteTokens) || marketQuoteTokens.length > MAX_MARKET_QUOTE_TOKENS
+      || marketQuoteTokens.some((token) => typeof token !== 'string' || !ADDRESS.test(token))) {
+      throw new InventoryValidationError('Each incident inventory entry allows at most 8 marketQuoteTokens, all EVM addresses.');
+    }
     const normalized = address.toLowerCase();
     const key = `${chainId}:${normalized}`;
     if (seen.has(key)) throw new InventoryValidationError('Incident inventory contains a duplicate deployment.');
     seen.add(key);
-    return { chainId, address: normalized, heldTokens: [...new Set<string>(heldTokens.map((token: string) => token.toLowerCase()))] };
+    const pairingAssets = [...new Set<string>(marketQuoteTokens.map((token: string) => token.toLowerCase()))];
+    return { chainId, address: normalized, heldTokens: [...new Set<string>(heldTokens.map((token: string) => token.toLowerCase()))],
+      ...(pairingAssets.length ? { marketQuoteTokens: pairingAssets } : {}) };
   });
 }
 
@@ -61,7 +69,7 @@ export function readInventory(raw = process.env.BLAST_INCIDENT_INVENTORY): Manag
 }
 
 const state = (entries: ManagedDeployment[], source: InventoryState['source']): InventoryState =>
-  ({ entries, source, maxDeployments: MAX_DEPLOYMENTS, maxHeldTokens: MAX_HELD_TOKENS });
+  ({ entries, source, maxDeployments: MAX_DEPLOYMENTS, maxHeldTokens: MAX_HELD_TOKENS, maxMarketQuoteTokens: MAX_MARKET_QUOTE_TOKENS });
 
 /** A saved empty list is deliberate: only absence of a saved row falls back to the legacy environment value. */
 export function loadInventory(): InventoryState {

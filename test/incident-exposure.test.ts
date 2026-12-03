@@ -69,6 +69,67 @@ test('held V2 LP position uses pro-rata backing and flags overlap with associate
   assert.match(out.categories.heldLp.evidence.notes.join(' '), /omit LP tokens/);
 });
 
+test('held LP token metadata is read once in a bounded batch for validated positions at the pinned block', async () => {
+  const f = fixture();
+  const LP2 = addr(106);
+  f.pair(LP, COIN, QUOTE, 100n * E, 200n * E);
+  f.pair(LP2, COIN, QUOTE, 400n * E, 500n * E);
+  f.set(call(LP, SEL.balanceOf, encAddr(TARGET)), data(1_234_567n));
+  f.set(call(LP, SEL.totalSupply), data(10_000_000n));
+  f.set(call(LP2, SEL.balanceOf, encAddr(TARGET)), data(25_000_000n));
+  f.set(call(LP2, SEL.totalSupply), data(100_000_000n));
+  // A positive unrelated token is not added to the validated-position metadata batch.
+  f.set(call(OTHER, SEL.balanceOf, encAddr(TARGET)), data(E));
+  const metaReads: { chainId: number; tokens: string[]; block: number }[] = [];
+  const originalMeta = f.deps.meta;
+  f.deps.meta = async (chainId, tokens, block, signal) => {
+    metaReads.push({ chainId, tokens: [...tokens], block });
+    if (tokens.includes(LP) || tokens.includes(LP2)) {
+      assert.ok(f.seen.flatMap(({ calls }) => calls).some((c) => c.target === FACTORY && c.data.startsWith(SEL.getPair)),
+        'optional LP labels run after associated-market reads, preserving the financial read budget');
+      assert.ok(signal, 'the optional batch receives the remaining-budget cancellation signal');
+    }
+    const metadata = await originalMeta(chainId, tokens, block, signal);
+    if (tokens.includes(LP)) metadata.set(LP, { symbol: 'Fixture LP6', decimals: 6 });
+    if (tokens.includes(LP2)) metadata.set(LP2, { symbol: 'Fixture LP8', decimals: 8 });
+    return metadata;
+  };
+  const out = await incidentExposure({ chainId: 1, address: TARGET, block: BLOCK, heldTokens: [LP, LP2, OTHER] }, f.deps);
+  assert.deepEqual(out.categories.heldLp.positions.map((position) => [position.token, position.heldRaw, position.lpTokenMeta]), [
+    [LP, '1234567', { symbol: 'Fixture LP6', decimals: 6 }],
+    [LP2, '25000000', { symbol: 'Fixture LP8', decimals: 8 }],
+  ]);
+  assert.deepEqual(metaReads.filter(({ tokens }) => tokens.includes(LP) || tokens.includes(LP2)),
+    [{ chainId: 1, tokens: [LP, LP2], block: BLOCK }]);
+  assert.equal(out.categories.heldLp.evidence.unsupportedCandidates, 1);
+  assert.ok(metaReads.every(({ block }) => block === BLOCK));
+});
+
+test('unavailable or invalid LP display metadata leaves measured amounts, USD backing and coverage unchanged', async () => {
+  const f = fixture();
+  f.pair(LP, COIN, QUOTE, 100n * E, 200n * E);
+  f.set(call(LP, SEL.balanceOf, encAddr(TARGET)), data(10n * E));
+  f.set(call(LP, SEL.totalSupply), data(100n * E));
+  const input = { chainId: 1, address: TARGET, block: BLOCK, heldTokens: [LP] };
+  const baseline = await incidentExposure(input, f.deps);
+  const originalMeta = f.deps.meta;
+  for (const missing of ['empty', 'throw', 'invalid'] as const) {
+    f.deps.meta = async (chainId, tokens, block, signal) => {
+      if (!tokens.includes(LP)) return await originalMeta(chainId, tokens, block, signal);
+      if (missing === 'throw') throw new Error('fixture metadata unavailable');
+      return missing === 'empty' ? new Map() : new Map([[LP, { symbol: 'Invalid LP', decimals: 78 }]]);
+    };
+    const out = await incidentExposure(input, f.deps);
+    const position = out.categories.heldLp.positions[0];
+    assert.equal('lpTokenMeta' in position, false, missing);
+    assert.equal(position.heldRaw, (10n * E).toString());
+    assert.equal(position.knownUsd, 30);
+    assert.deepEqual(out.coverage, baseline.coverage);
+    assert.deepEqual(out.categories.heldLp.evidence, baseline.categories.heldLp.evidence);
+    assert.deepEqual(out.categories.heldLp.unknowns, baseline.categories.heldLp.unknowns);
+  }
+});
+
 test('a failed backing read and an unpriced asset stay unknown rather than becoming measured zeros', async () => {
   const f = fixture();
   f.pair(TARGET, COIN, QUOTE, 100n * E, 200n * E);
@@ -126,6 +187,57 @@ test('associated pools must identify both lookup assets and the configured facto
   assert.equal(out.categories.associatedPools.knownUsd, null);
   assert.equal(out.categories.associatedPools.evidence.unresolvedCandidates, 1);
   assert.match(out.categories.associatedPools.unknowns.join(' '), /relationship could not be validated/);
+});
+
+test('saved optional market pairing assets discover only the matched token relationship at the pinned block', async () => {
+  const f = fixture();
+  f.pair(LP, TARGET, COIN, 4n * E, 6n * E);
+  f.set(call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(QUOTE)), data(0n));
+  f.set(call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(COIN)), addressData(LP));
+  const defaultsOnly = await incidentExposure({ chainId: 1, address: TARGET, block: BLOCK }, f.deps);
+  assert.equal(defaultsOnly.categories.associatedPools.pools.length, 0);
+  const before = f.seen.length;
+  const out = await incidentExposure({ chainId: 1, address: TARGET, block: BLOCK, marketQuoteTokens: [COIN] }, f.deps);
+  assert.equal(out.categories.associatedPools.pools.length, 1);
+  assert.equal(out.categories.associatedPools.pools[0].address, LP);
+  assert.equal(out.categories.associatedPools.knownUsd, 10);
+  assert.deepEqual(out.coverage.defaultQuoteTokens, [QUOTE]);
+  assert.deepEqual(out.coverage.marketQuoteTokens, [COIN]);
+  assert.deepEqual(out.coverage.quoteTokens, [QUOTE, COIN]);
+  assert.equal(out.coverage.limits.marketQuoteTokens, 8);
+  const lookups = f.seen.slice(before).flatMap(({ calls }) => calls).filter((c) => c.target === FACTORY);
+  assert.deepEqual(lookups, [call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(QUOTE)), call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(COIN))]);
+  assert.ok(f.seen.every(({ block }) => block === BLOCK));
+  assert.ok(out.categories.associatedPools.evidence.scopeIncomplete, 'extra pairing assets do not imply exhaustive market coverage');
+});
+
+test('optional market quotes merge with defaults once and do not become held LP candidates', async () => {
+  const f = fixture();
+  const OPTIONAL = addr(0xabcd);
+  const upper = OPTIONAL.toUpperCase().replace('0X', '0x');
+  f.set(call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(QUOTE)), data(0n));
+  f.set(call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(OPTIONAL)), data(0n));
+  const out = await incidentExposure({ chainId: 1, address: TARGET, block: BLOCK, marketQuoteTokens: [QUOTE, upper, OPTIONAL] }, f.deps);
+  assert.deepEqual(out.coverage.marketQuoteTokens, [QUOTE, OPTIONAL]);
+  assert.deepEqual(out.coverage.quoteTokens, [QUOTE, OPTIONAL]);
+  const calls = f.seen.flatMap(({ calls }) => calls);
+  assert.equal(calls.filter((c) => c.target === FACTORY && c.data.startsWith(SEL.getPair)).length, 2);
+  assert.equal(calls.some((c) => c.target === OPTIONAL && c.data === call(OPTIONAL, SEL.balanceOf, encAddr(TARGET)).data), false,
+    'a pairing asset is not an assertion that the deployment holds that asset');
+});
+
+test('optional market quotes retain the eight-asset bound and unavailable lookup evidence', async () => {
+  const f = fixture();
+  f.deps.quotes = () => [];
+  const optional = Array.from({ length: 9 }, (_, i) => addr(500 + i));
+  for (const token of optional.slice(0, 7)) f.set(call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(token)), data(0n));
+  f.set(call(FACTORY, SEL.getPair, encAddr(TARGET), encAddr(optional[7])), null);
+  const out = await incidentExposure({ chainId: 1, address: TARGET, block: BLOCK, marketQuoteTokens: optional }, f.deps);
+  assert.deepEqual(out.coverage.marketQuoteTokens, optional.slice(0, 8));
+  assert.equal(f.seen.flatMap(({ calls }) => calls).filter((c) => c.target === FACTORY && c.data.startsWith(SEL.getPair)).length, 8);
+  assert.equal(out.categories.associatedPools.evidence.unresolvedCandidates, 1);
+  assert.match(out.categories.associatedPools.unknowns.join(' '), /lookup was unavailable/);
+  assert.equal(out.categories.associatedPools.evidence.scopeIncomplete, true);
 });
 
 test('reciprocal Curve LP links value only the held share and deduplicate claims on one backing pool', async () => {

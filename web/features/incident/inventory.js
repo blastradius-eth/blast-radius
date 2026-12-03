@@ -2,14 +2,19 @@
 export const INVENTORY_CHAINS = [1, 42161, 10, 8453, 137];
 const ADDRESS = /^0x[0-9a-f]{40}$/i;
 
-export function parseHeldTokens(text, maxHeldTokens = 24) {
+function parseTokenAddresses(text, limit, label) {
   const tokens = String(text || '').split(/[\s,]+/).filter(Boolean);
-  if (tokens.length > maxHeldTokens) throw new Error(`Use at most ${maxHeldTokens} held-token candidates per deployment.`);
-  if (tokens.some((token) => !ADDRESS.test(token))) throw new Error('Every held-token candidate must be a complete 0x address. Separate addresses with commas or new lines.');
-  return [...new Set(tokens.map((token) => token.toLowerCase()))];
+  if (tokens.length > limit) throw new Error(`Use at most ${limit} ${label} addresses per deployment.`);
+  if (tokens.some((token) => !ADDRESS.test(token))) throw new Error(`Every ${label} address must be a complete 0x address. Separate addresses with commas or new lines.`);
+  return tokens;
 }
 
-export function normalizeInventory(entries, { maxDeployments = 100, maxHeldTokens = 24 } = {}) {
+const normalizedTokens = (tokens) => [...new Set(tokens.map((token) => token.trim().toLowerCase()))];
+
+export const parseHeldTokens = (text, limit = 24) => normalizedTokens(parseTokenAddresses(text, limit, 'held-token candidate'));
+export const parseMarketQuoteTokens = (text, limit = 8) => normalizedTokens(parseTokenAddresses(text, limit, 'pairing token'));
+
+export function normalizeInventory(entries, { maxDeployments = 100, maxHeldTokens = 24, maxMarketQuoteTokens = 8 } = {}) {
   if (!Array.isArray(entries)) throw new Error('The inventory must be a JSON array of deployments.');
   if (entries.length > maxDeployments) throw new Error(`Use at most ${maxDeployments} approved deployments.`);
   const seen = new Set();
@@ -22,10 +27,15 @@ export function normalizeInventory(entries, { maxDeployments = 100, maxHeldToken
     if (!Array.isArray(heldTokens) || heldTokens.length > maxHeldTokens || heldTokens.some((token) => typeof token !== 'string' || !ADDRESS.test(token.trim()))) {
       throw new Error(`Entry ${index + 1} needs an array of at most ${maxHeldTokens} valid held-token addresses.`);
     }
+    const quotes = entry.marketQuoteTokens === undefined ? [] : entry.marketQuoteTokens;
+    if (!Array.isArray(quotes) || quotes.length > maxMarketQuoteTokens || quotes.some((token) => typeof token !== 'string' || !ADDRESS.test(token.trim()))) {
+      throw new Error(`Entry ${index + 1} needs an array of at most ${maxMarketQuoteTokens} valid pairing token addresses.`);
+    }
     const key = `${entry.chainId}:${address}`;
     if (seen.has(key)) throw new Error(`Entry ${index + 1} repeats a deployment already listed on that chain.`);
     seen.add(key);
-    return { chainId: entry.chainId, address, heldTokens: [...new Set(heldTokens.map((token) => token.trim().toLowerCase()))] };
+    return { chainId: entry.chainId, address, heldTokens: normalizedTokens(heldTokens),
+      ...(quotes.length ? { marketQuoteTokens: normalizedTokens(quotes) } : {}) };
   });
 }
 
@@ -43,6 +53,7 @@ export function inventoryCounts(entries = []) {
 export function sameInventory(a, b) {
   const key = (entries) => JSON.stringify(entries.map((entry) => ({
     chainId: entry.chainId, address: entry.address.toLowerCase(), heldTokens: [...entry.heldTokens].map((token) => token.toLowerCase()).sort(),
+    marketQuoteTokens: normalizedTokens(entry.marketQuoteTokens || []).sort(),
   })).sort((x, y) => x.chainId - y.chainId || x.address.localeCompare(y.address)));
   return key(a) === key(b);
 }

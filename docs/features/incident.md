@@ -6,7 +6,7 @@ Enter a block for historical code, or leave it blank to pin a recent block. For 
 
 ## Set up your inventory in the UI
 
-Enable the `incident`, `bytecode`, and `valuation` features if using an explicit `BLAST_FEATURES` list. Open **Incident Review** and use the inventory editor to add deployments you manage. Choose a chain and enter each contract address. Optional held-token candidates help the reader check known LP positions. You can also import the same entries as a JSON array.
+Enable the `incident`, `bytecode`, and `valuation` features if using an explicit `BLAST_FEATURES` list. Open **Incident Review** and use the inventory editor to add deployments you manage. Choose a chain and enter each contract address. Optional held-token candidates help the reader check known LP positions. Add pairing-token addresses, such as CRV, if you want to check markets against those assets in addition to the chain's default pairings. You can edit existing deployments and import the same entries as a JSON array.
 
 Save the inventory before starting a review. The server stores it in the private SQLite database; no environment edit or restart is required. The editor shows counts for Ethereum, Arbitrum One, OP Mainnet, Base, and Polygon PoS. The inventory supports up to 100 deployments, with up to 24 optional held-token candidates per deployment. The same address on different chains is a separate deployment.
 
@@ -16,7 +16,7 @@ For deployment setup, `BLAST_INCIDENT_INVENTORY` can supply the initial list unt
 BLAST_INCIDENT_INVENTORY='[{"chainId":1,"address":"0x0000000000000000000000000000000000001001"}]'
 ```
 
-The saved list takes precedence over that environment variable, including an explicitly saved empty list. Editing the inventory affects new reviews; a review already started keeps its original deployment list.
+The saved list takes precedence over that environment variable, including an explicitly saved empty list. Each entry can also contain `marketQuoteTokens`, with up to eight additional pairing-token addresses. Editing the inventory affects new reviews. A review already started keeps its original deployment list and pairing configuration.
 
 Code inspection works with an empty inventory. Saving inventory and starting Incident Review require either a direct, token-free loopback server or an admin sign-in using `BLAST_ADMIN_TOKEN`. Read-only sign-ins cannot inspect or edit the private inventory. Use a private database and trusted RPC providers for sensitive reviews. The decompiler runs locally. RPC providers see state queries and the price provider sees asset price requests.
 
@@ -36,6 +36,10 @@ Code inspection works with an empty inventory. Saving inventory and starting Inc
 Read each category separately. Pool reserves can overlap with claims on those reserves. The review identifies known overlap and shows price sources, unknowns, and defined coverage. Market discovery checks configured factories, quote tokens, and V3 fee tiers. It can miss venues, pools, and holdings outside those bounds. V3 pool balances are supported where the pool can be read. V3 position NFTs and unrecognized pool interfaces require further coverage. Unpriced amounts stay visible with unknown USD value.
 
 Each category reports its observed finding and coverage. A completed balance check can establish that no supported LP position was found among the checked tokens while broader holdings discovery remains incomplete. The view shows failed checks and excludes candidate tokens whose code did not exist at the historical block. A market lookup that returns no pools states which venues were checked.
+
+In **Functions**, open **LP holdings** after searching a selector to rank currently approved deployments by the known USD value of their held LP backing. The panel uses the latest saved assessment for each deployment within the most recent 25 completed reviews. Each position shows the backing pool, held token balance, share of supply, and recorded USD value. When a snapshot lacks LP token decimals, the balance stays in base units. The rank uses the saved held LP total, which counts only the largest observed claim when multiple positions point to the same backing pool. Values are tied to the assessment block. Missing USD values appear after measured ones.
+
+Start a new review after changing pairing tokens to record observations for those pairs at its assessment blocks. Matched pool reserves and associated markets remain separate categories in Incident Review.
 
 Historical DefiLlama quotes are the first USD source. If a Curve asset has no quote, the reader can derive a pool-specific estimate from a small exchange quote against a priced coin at the same block. It records the source pool, quote asset, confidence score, and backing cap. The screen labels derived estimates and keeps positive token amounts visible whenever a USD estimate is unavailable.
 

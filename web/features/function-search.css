@@ -21,7 +21,9 @@
 .function-search-meta dt { color: var(--muted); }
 .function-search-meta dd { margin: 0; overflow-wrap: anywhere; }
 .function-search-chain-counts { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 16px 0 10px; }
-.function-search-chain-counts > span { display: inline-flex; gap: 7px; align-items: center; }
+.function-chain-pill { display: inline-flex; gap: 7px; align-items: center; padding: 6px 11px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.function-chain-pill[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.function-chain-pill strong { font-variant-numeric: tabular-nums; }
 .function-search-coverage { margin: 12px 0 16px; }
 .function-search-table { width: 100%; }
 .function-search-table td { vertical-align: top; }
@@ -30,8 +32,39 @@
 .function-search-address { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
 .function-search-address .mono { overflow-wrap: anywhere; font-size: 11px; }
 .function-search-address .link { font-size: 12px; padding: 0; }
+.function-explorer-address { overflow-wrap: anywhere; }
+a.function-explorer-address { text-decoration: underline; text-underline-offset: 0.18em; }
 .function-search-pagination { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; margin-top: 16px; max-width: none; }
 .function-search-empty { padding: 14px 0 4px; color: var(--muted); }
+.function-liquidity { margin: 18px 0; padding: 16px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); min-width: 0; }
+.function-liquidity-heading { display: flex; justify-content: space-between; gap: 14px; align-items: flex-start; }
+.function-liquidity-heading h3 { font-size: 16px; }
+.function-liquidity-title { display: flex; align-items: center; gap: 7px; }
+.function-liquidity-heading > button { flex: none; }
+.function-liquidity-heading .hint { margin-top: 7px; }
+.function-liquidity-table { min-width: 920px; width: 100%; }
+.function-liquidity-table td { vertical-align: top; font-size: 12px; }
+.function-liquidity-table th:first-child, .function-liquidity-table td:first-child { width: 45px; }
+.function-liquidity-table th:nth-child(2), .function-liquidity-table td:nth-child(2) { width: 180px; }
+.function-liquidity-table th:nth-child(3), .function-liquidity-table td:nth-child(3) { width: 160px; }
+.function-liquidity-table th:nth-child(4), .function-liquidity-table td:nth-child(4) { min-width: 270px; }
+.function-liquidity-table th:last-child, .function-liquidity-table td:last-child { width: 175px; }
+.function-liquidity-table .function-search-address { margin-top: 5px; }
+.function-liquidity-table .hint { margin: 4px 0 8px; }
+.function-liquidity-table details { font-size: 11px; margin-top: 8px; }
+.function-liquidity-table ul { padding-left: 16px; margin: 6px 0; }
+.function-liquidity-table li { overflow-wrap: anywhere; }
+.function-liquidity-value { display: block; font-size: 14px; line-height: 1.4; }
+.function-liquidity-position { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+.function-liquidity-position:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.function-liquidity-position-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.function-liquidity-position-title > strong { font-size: 13px; }
+.function-liquidity-position-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 8px 0; }
+.function-liquidity-position-meta dt { color: var(--muted); }
+.function-liquidity-position-meta dd { margin: 0; overflow-wrap: anywhere; }
+.function-liquidity-hash { overflow-wrap: anywhere; word-break: break-all; }
+.function-liquidity-recorded { margin: 4px 0 6px; }
+.function-liquidity-asset-source { display: block; font-size: 10px; }
 @media (max-width: 900px) {
   .function-search-fields { grid-template-columns: minmax(0, 1fr) 220px; }
   .function-search-fields > button { justify-self: start; }
@@ -45,4 +78,5 @@
   .function-search-meta dd { margin-bottom: 8px; }
   .function-search-table { min-width: 580px; }
   .function-search-pagination { flex-direction: column; align-items: flex-start; }
+  .function-liquidity-heading { flex-direction: column; }
 }

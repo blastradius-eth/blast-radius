@@ -19,6 +19,7 @@ import { valueOf } from '../valuation/pricing.ts';
 import { ADAPTER_BUDGET_MS } from '../valuation/runner.ts';
 import { loadHoldings } from '../valuation/store.ts';
 import { levelOf, type PriceInfo } from '../valuation/types.ts';
+import { MAX_MARKET_QUOTE_TOKENS } from './inventory.ts';
 
 export type ExposureStatus = 'complete' | 'partial' | 'unknown' | 'not-applicable';
 export type ExposureCategoryKey = 'matchedPool' | 'heldLp' | 'associatedPools';
@@ -53,6 +54,8 @@ export type ExposurePosition = {
   backingPool: string;
   kind: 'v2' | 'curve';
   heldRaw: string;
+  /** Optional display metadata; heldRaw remains the authoritative token amount when metadata is unavailable. */
+  lpTokenMeta?: { symbol: string; decimals: number };
   supplyRaw: string;
   /** Capped at 1; an inconsistent balance/supply report is called out in unknowns. */
   share: number;
@@ -95,12 +98,14 @@ export type IncidentExposure = {
     heldCandidatesChecked: number;
     heldCandidatesTruncated: number;
     factories: Factory[];
+    defaultQuoteTokens: string[];
+    marketQuoteTokens: string[];
     quoteTokens: string[];
     v3Fees: number[];
     associatedPoolsFound: number;
     associatedPoolsChecked: number;
     associatedPoolsTruncated: number;
-    limits: { heldTokens: number; pools: number; coinsPerPool: number; budgetMs: number };
+    limits: { heldTokens: number; marketQuoteTokens: number; pools: number; coinsPerPool: number; budgetMs: number };
     complete: false;
   };
   overlaps: { pool: string; categories: ExposureCategoryKey[]; note: string }[];
@@ -113,6 +118,8 @@ export type ExposureInput = {
   blockTimestamp?: number;
   /** Optional inventory candidates; balances and backing are always checked on chain at block. */
   heldTokens?: string[];
+  /** Optional pairing assets from this managed deployment's saved inventory, in addition to default quotes. */
+  marketQuoteTokens?: string[];
   signal?: AbortSignal;
   deadline?: number;
 };
@@ -181,15 +188,17 @@ export async function incidentExposure(input: ExposureInput, overrides: Partial<
   const late = () => !!input.signal?.aborted || Date.now() >= deadline;
   const categories = { matchedPool: category(), heldLp: category(), associatedPools: category() };
   const factories = deps.factories(input.chainId).filter((f) => isAddress(f.address));
-  const quotes = validTokens(deps.quotes(input.chainId));
+  const defaultQuoteTokens = validTokens(deps.quotes(input.chainId));
+  const marketQuoteTokens = validTokens((input.marketQuoteTokens ?? []).slice(0, MAX_MARKET_QUOTE_TOKENS));
+  const quotes = validTokens([...defaultQuoteTokens, ...marketQuoteTokens]);
   const result: IncidentExposure = {
     chainId: input.chainId, address, block: input.block, timestamp: 0, categories,
     coverage: {
       scope: 'One confirmed managed match; supported pool interfaces and configured market venues only',
       heldCandidateSource: 'Explicit inventory candidates, cached current holdings and core token list; no exhaustive historical discovery',
       heldCandidates: 0, heldCandidatesChecked: 0, heldCandidatesTruncated: 0,
-      factories, quoteTokens: quotes, v3Fees: [...V3_FEES], associatedPoolsFound: 0, associatedPoolsChecked: 0, associatedPoolsTruncated: 0,
-      limits: { heldTokens: TOKENS_PER_ADDRESS, pools: MAX_POOLS, coinsPerPool: MAX_COINS, budgetMs: ADAPTER_BUDGET_MS }, complete: false,
+      factories, defaultQuoteTokens, marketQuoteTokens, quoteTokens: quotes, v3Fees: [...V3_FEES], associatedPoolsFound: 0, associatedPoolsChecked: 0, associatedPoolsTruncated: 0,
+      limits: { heldTokens: TOKENS_PER_ADDRESS, marketQuoteTokens: MAX_MARKET_QUOTE_TOKENS, pools: MAX_POOLS, coinsPerPool: MAX_COINS, budgetMs: ADAPTER_BUDGET_MS }, complete: false,
     },
     overlaps: [],
     notes: [
@@ -470,7 +479,7 @@ export async function incidentExposure(input: ExposureInput, overrides: Partial<
   const associated = categories.associatedPools;
   associated.status = 'complete';
   associated.evidence.scopeIncomplete = true;
-  associated.evidence.notes.push('Market coverage is limited to the configured factories, quote tokens and V3 fees; no pools observed here does not establish no liquidity elsewhere');
+  associated.evidence.notes.push('Market coverage is limited to the configured factories, default quotes plus saved optional pairing assets, and V3 fees; no pools observed here does not establish no liquidity elsewhere');
   const plan: { factory: Factory; quote: string; fee?: number }[] = [];
   for (const factory of factories) for (const quote of quotes) if (quote !== address) {
     if (factory.kind === 'v2') plan.push({ factory, quote });
@@ -512,5 +521,21 @@ export async function incidentExposure(input: ExposureInput, overrides: Partial<
   for (const pool of unique(categories.heldLp.positions.map((p) => p.backingPool)))
     if (categories.heldLp.positions.filter((p) => p.backingPool === pool).length > 1)
       result.overlaps.push({ pool, categories: ['heldLp'], note: 'Multiple LP tokens claim the same backing pool; only the largest claim is counted in known held-LP value' });
+  // Display metadata runs last so its optional read cannot consume the budget for financial evidence. One batch
+  // covers only validated positions; missing metadata never changes measured holdings, USD values or coverage.
+  const lpTokens = unique(categories.heldLp.positions.map((position) => position.token)).slice(0, TOKENS_PER_ADDRESS);
+  if (lpTokens.length && !late()) {
+    try {
+      const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(deadline - Date.now())));
+      const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+      const metadata = await deps.meta(input.chainId, lpTokens, input.block, signal);
+      for (const position of categories.heldLp.positions) {
+        const meta = metadata.get(position.token);
+        if (meta && typeof meta.symbol === 'string' && meta.symbol.length <= 128
+          && Number.isInteger(meta.decimals) && meta.decimals >= 0 && meta.decimals <= 77)
+          position.lpTokenMeta = { symbol: meta.symbol, decimals: meta.decimals };
+      }
+    } catch { /* Optional display metadata cannot invalidate the measured holding or its backing. */ }
+  }
   return result;
 }

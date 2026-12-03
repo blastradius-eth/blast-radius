@@ -102,6 +102,7 @@ export async function runReview(id: string, ctx: JobCtx): Promise<void> {
       try {
       exposure = await incidentExposure({
           chainId: match.chainId, address: match.address, heldTokens: entry.heldTokens,
+          marketQuoteTokens: entry.marketQuoteTokens,
           block: block.block, blockTimestamp: block.timestamp, signal: ctx.signal, deadline: Date.now() + 45_000,
         });
       } catch {

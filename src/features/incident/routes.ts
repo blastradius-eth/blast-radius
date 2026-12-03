@@ -5,6 +5,7 @@ import { stmt } from '../../db/db.ts';
 import { localTrusted } from '../../server/security.ts';
 import { inspectRuntimeCode, renderRuntimeCode } from './code.ts';
 import { ADDRESS, InventoryValidationError, loadInventory, saveInventory, type ManagedDeployment, type InventoryState } from './inventory.ts';
+import { savedFunctionLiquidity } from './function-liquidity.ts';
 import {
   annotateReview, attachReviewJob, createReview, listReviews, reviewView, REVIEW_STATUSES, storedReview,
   type Annotation, type Seed,
@@ -158,6 +159,24 @@ async function startReview(ctx: Ctx): Promise<void> {
 }
 
 export const ROUTES: Route[] = [
+  {
+    method: 'GET', path: route('/function-liquidity'), rateLimit: 30,
+    describe: 'Read private saved LP observations for a selector within the current managed inventory; no live work',
+    handler(ctx) {
+      requireReviewer(ctx);
+      const selector = ctx.url.searchParams.get('selector');
+      if (selector === null || !/^0x[0-9a-f]{8}$/i.test(selector)) throw httpError(400, 'Enter a four-byte hex selector.');
+      const chainArg = ctx.url.searchParams.get('chainId');
+      const selectedChain = chainArg === null ? undefined : chainId(chainArg);
+      try { ctx.send(200, savedFunctionLiquidity(selector, selectedChain)); }
+      catch (e) {
+        if (e instanceof InventoryValidationError || e instanceof Error && (e.message.startsWith('BLAST_INCIDENT_INVENTORY') || e.message.startsWith('The saved incident inventory'))) {
+          throw httpError(409, e.message);
+        }
+        throw e;
+      }
+    },
+  },
   {
     method: 'GET', path: route('/inventory'), rateLimit: 60, describe: 'Read the private managed deployment inventory',
     handler(ctx) {

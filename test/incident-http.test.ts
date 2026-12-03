@@ -248,7 +248,7 @@ test('managed inventory saves all five chains privately, persists normalization,
 test('a review freezes the saved inventory and does not accept replacement candidates from the client', async () => {
   archived = true;
   reorganizeBase = false;
-  const savedEntry = { chainId: 8453, address: match, heldTokens: [address(90)] };
+  const savedEntry = { chainId: 8453, address: match, heldTokens: [address(90)], marketQuoteTokens: [address(91)] };
   assert.equal((await request('/inventory', admin, 'PUT', { entries: [savedEntry] })).status, 200);
   const historical = (await request(`/code?chainId=1&address=${seed}&block=100`)).data;
   const fn = historical.decompiled.functions.find((item: { selector: string }) => item.selector === '0x18160ddd');
@@ -264,6 +264,8 @@ test('a review freezes the saved inventory and does not accept replacement candi
   assert.deepEqual(storedReview(launched.data.id)?.inventory, [savedEntry]);
   const result = await finishedReview(`/reviews/${launched.data.id}`);
   assert.deepEqual(result.matches.map((item: { address: string }) => item.address), [match]);
+  assert.deepEqual(result.matches[0].exposure?.coverage.marketQuoteTokens, [address(91)]);
+  assert.ok(result.matches[0].exposure.coverage.quoteTokens.includes(address(91)));
   assert.ok(inspected.every((x) => x.account !== outsideInventory));
   const next = await request('/reviews', admin, 'POST', params);
   assert.equal(next.status, 409);

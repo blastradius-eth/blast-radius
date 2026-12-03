@@ -125,6 +125,11 @@ selector. The page shows per-chain counts and paginated results from the analyze
 proxy implementations. A shared selector describes an interface and can collide with another signature. Search uses
 stored records through `GET /api/bytecode/function-search`.
 
+Select a chain count to drill into that network. **LP holdings** ranks deployments in your approved inventory by the
+known USD backing of the LP positions they hold. Each position shows the pair, LP token balance, ownership share,
+and backing estimate at the recorded block. Positions with missing prices remain visible. The panel reads completed
+Incident Review results and is available to incident reviewers.
+
 - **`selectors`**: `{ selectors: string[] (≤ 32), selectorsMode?: 'all' | 'any' }` (default `all`). Items are
   `0x` + 8 hex digits or signatures, written any way a person would: `function transfer(address to, uint amount)
   external returns (bool)` is canonicalized to `transfer(address,uint256)`. Solidity's type aliases are spelled out

@@ -1,5 +1,14 @@
-// Function Search URL and pagination helpers. The server alone resolves ABI signatures and reads the local index.
+// Function Search links and pagination. The server alone resolves ABI signatures and reads the local index.
+import { explorerName, explorerUrl, html } from '../../lib.js';
+
 export const FUNCTION_SEARCH_CHAINS = [1, 42161, 10, 8453, 137];
+
+export function functionExplorerAddress(chainId, address, label = address) {
+  const href = explorerUrl(chainId, address);
+  if (!href) return html`<span class="mono function-explorer-address">${label}</span>`;
+  const destination = `on ${explorerName(chainId)} (opens in a new tab)`;
+  return html`<a class="mono function-explorer-address" href="${href}" target="_blank" rel="noopener noreferrer" title="${address} ${destination}" aria-label="${label} ${destination}">${label}</a>`;
+}
 
 export function functionSearchParams(q, chainId = '', page = 1) {
   const query = String(q || '').trim();
@@ -32,4 +41,16 @@ export function functionSearchPage(data) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const rows = Array.isArray(data.rows) ? data.rows : [];
   return { total, pageSize, page, pages, first: rows.length ? (page - 1) * pageSize + 1 : 0, last: rows.length ? (page - 1) * pageSize + rows.length : 0, previous: page > 1 ? Math.min(page - 1, pages) : null, next: page < pages ? page + 1 : null };
+}
+
+/** Global counts stay useful while drilling into one chain; absent filtered counts remain unknown. */
+export function functionChainCounts(data, chainId, cached = null) {
+  const global = Array.isArray(data.allChainCounts) ? data.allChainCounts : chainId === null ? data.byChain : null;
+  const counts = Object.fromEntries(FUNCTION_SEARCH_CHAINS.map((id) => [id, global ? 0 : cached?.counts?.[id] ?? null]));
+  for (const row of global || data.byChain || []) {
+    if (FUNCTION_SEARCH_CHAINS.includes(row.chainId) && Number.isSafeInteger(row.count) && row.count >= 0) counts[row.chainId] = row.count;
+  }
+  if (!global && chainId !== null && Number.isSafeInteger(data.total) && data.total >= 0) counts[chainId] = data.total;
+  const complete = FUNCTION_SEARCH_CHAINS.every((id) => counts[id] !== null);
+  return { counts, total: complete ? FUNCTION_SEARCH_CHAINS.reduce((sum, id) => sum + counts[id], 0) : null, cached: !global && FUNCTION_SEARCH_CHAINS.some((id) => id !== chainId && counts[id] !== null) };
 }
