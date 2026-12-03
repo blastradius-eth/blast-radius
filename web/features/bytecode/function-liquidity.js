@@ -1,5 +1,5 @@
 // Optional private view of completed review snapshots. This module never starts reviews or reads chain state.
-import { $, api, chainBadge, chainName, copyAndToast, dateTime, html, isBusy, num, setBusy, setHTML, short, SIGN_IN_URL, usd } from '../../lib.js';
+import { $, api, chainBadge, chainName, copyAndToast, dateTime, html, num, setHTML, short, usd } from '../../lib.js';
 import { lpOwnership, lpPositionBacking, lpTokenBalance, poolPair, recordedAmount, recordedHeldLp, recordedSymbol, sortRecordedRows } from './function-liquidity-logic.js';
 import { functionExplorerAddress } from './function-search-logic.js';
 
@@ -11,6 +11,7 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
   const life = new AbortController();
   const state = { open: false, stopped: false, sequence: 0, request: null, rows: [], canOpenReview: true };
   const live = () => !state.stopped && !life.signal.aborted && host.isConnected;
+  host.hidden = true;
   setHTML(host, html`<div class="function-liquidity-heading"><div><div class="function-liquidity-title"><h3>LP holdings</h3><span class="badge">Private</span></div><p class="hint">Held LP tokens and their recorded share of pool backing for approved deployments in ${chainId === null ? 'the selected all-chain scope' : chainName(chainId)}.</p></div>
     <button type="button" class="ghost" data-function-liquidity-toggle aria-expanded="false" aria-controls="${id}">Show LP holdings</button></div>
     <div id="${id}" data-function-liquidity-body hidden role="region" aria-label="Private LP holdings"></div>`);
@@ -51,60 +52,21 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
       if (!data || !Array.isArray(data.rows) || String(data.selector).toLowerCase() !== String(selector).toLowerCase()) throw new Error('The server returned no recorded exposure for this selector.');
       state.rows = data.rows;
       state.canOpenReview = data.canOpenReview !== false;
+      host.hidden = false;
       open();
       setHTML(body, html`<p class="hint">${num(state.rows.length)} deployments with saved observations from the last ${num(data.reviewLimit || 25)} completed reviews. Ranked by recorded USD backing, highest first. ${!state.canOpenReview ? html`<span>Read-only LP viewer access. <a href="/logout" data-function-lp-sign-out>Sign out</a></span>` : ''}</p>
         <div data-function-liquidity-rows></div>`);
       renderRows();
     } catch (e) {
-      if (!interactive || !live() || own !== state.sequence || controller.signal.aborted) return;
-      const unavailable = e?.status === 404;
-      const privateAccess = e?.status === 401 || e?.status === 403;
-      setHTML(body, privateAccess
-        ? html`<form method="post" action="${SIGN_IN_URL}" data-function-lp-login>
-            <label class="field"><span class="lbl">LP viewer token</span><input type="password" name="token" data-function-lp-token autocomplete="current-password" maxlength="4096" required /></label>
-            <p class="hint" data-function-lp-access-help>Use your read-only viewer token to open LP holdings for this search.</p>
-            <div class="row-actions"><button type="submit" class="primary" data-function-lp-login-submit>Sign in and load LP holdings</button><a href="${SIGN_IN_URL}" data-function-lp-sign-in>Full sign-in page</a></div>
-            <div role="status" aria-live="polite" data-function-lp-login-status></div>
-          </form>`
-        : html`<p class="hint" role="status">${unavailable ? 'Recorded LP holdings are not enabled on this instance.' : e?.message || String(e)}</p><button type="button" class="link" data-function-liquidity-retry>Retry LP holdings</button>`);
+      if (!live() || own !== state.sequence || controller.signal.aborted) return;
+      if (e?.status === 401 || e?.status === 403) {
+        host.hidden = true;
+        close();
+      } else if (interactive) {
+        const message = e?.status === 404 ? 'Recorded LP holdings are not enabled on this instance.' : e?.message || String(e);
+        setHTML(body, html`<p class="hint" role="status">${message}</p><button type="button" class="link" data-function-liquidity-retry>Retry LP holdings</button>`);
+      }
     } finally { if (own === state.sequence) state.request = null; }
-  }
-
-  async function signIn(form) {
-    const button = $('[data-function-lp-login-submit]', form);
-    if (!live() || !state.open || isBusy(button)) return;
-    const input = $('[data-function-lp-token]', form);
-    const status = $('[data-function-lp-login-status]', form);
-    state.request?.abort();
-    const own = ++state.sequence;
-    const controller = new AbortController();
-    state.request = controller;
-    setBusy(button, true);
-    input.readOnly = true;
-    status.textContent = 'Signing in…';
-    try {
-      let login;
-      {
-        const token = input.value.trim();
-        input.value = '';
-        if (!token) throw new Error('Enter the LP viewer token.');
-        login = api(SIGN_IN_URL, { method: 'POST', body: { token }, signal: controller.signal });
-      }
-      const result = await login;
-      if (!live() || !state.open || own !== state.sequence || controller.signal.aborted) return;
-      if (result?.ok !== true) throw new Error('Sign-in could not be confirmed. Use the full sign-in page.');
-      await load({ interactive: true });
-    } catch (e) {
-      if (!live() || !state.open || own !== state.sequence || controller.signal.aborted) return;
-      setHTML(status, html`<p class="err-text" role="alert">${e?.message || 'Sign-in failed. Try the token again.'}</p>`);
-      input.focus();
-    } finally {
-      if (live() && own === state.sequence) {
-        state.request = null;
-        input.readOnly = false;
-        setBusy(button, false);
-      }
-    }
   }
 
   function renderRows() {
@@ -133,13 +95,6 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
     if (button.hasAttribute('data-function-liquidity-retry') && state.open) void load({ interactive: true });
     if (button.hasAttribute('data-function-liquidity-copy')) void copyAndToast(button.dataset.functionLiquidityCopy);
   }, { signal: life.signal });
-  body.addEventListener('submit', (e) => {
-    const form = e.target;
-    if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-function-lp-login')) return;
-    e.preventDefault();
-    void signIn(form);
-  }, { signal: life.signal });
-
   function stop() {
     if (state.stopped) return;
     state.stopped = true;

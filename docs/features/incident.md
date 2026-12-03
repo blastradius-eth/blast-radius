@@ -37,7 +37,7 @@ Read each category separately. Pool reserves can overlap with claims on those re
 
 Each category reports its observed finding and coverage. A completed balance check can establish that no supported LP position was found among the checked tokens while broader holdings discovery remains incomplete. The view shows failed checks and excludes candidate tokens whose code did not exist at the historical block. A market lookup that returns no pools states which venues were checked.
 
-In **Functions**, **LP holdings** opens automatically after a selector search for authorized viewers. On a public-index instance, anyone can search Functions while signed out. Choose **Show LP holdings** to sign in and view the separate ranking of approved deployments by held LP value.
+Sign in at `/login` to view saved **LP holdings** in **Functions**. The ranking opens automatically after a selector search for authorized viewers. On a public-index instance, anyone can search Functions while signed out.
 
 The panel uses the latest saved assessment for each deployment within the most recent 25 completed reviews. Each position shows the backing pool, held token balance, share of supply, and recorded USD value. When a snapshot lacks LP token decimals, the balance stays in base units. The rank uses the saved held LP total, which counts only the largest observed claim when multiple positions point to the same backing pool. Values are tied to the assessment block. Missing USD values appear after measured ones.
 
