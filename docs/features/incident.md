@@ -39,16 +39,19 @@ Each category reports its observed finding and coverage. A completed balance che
 
 ### Managed TVL and LP holdings in Functions
 
-Run a selector search and open **Managed TVL and LP holdings**. The panel ranks recorded observations from up to
-25 completed reviews. It includes a deployment only when it is on the current managed inventory and the server
-operator's verified deployment list. Rank by **Held LP value** or **Pool TVL** separately. Pool TVL uses the
-recorded reserves of a deployment that is itself a supported pool. Held LP value uses the recorded ownership claims,
-counting the largest claim per backing pool. Values and coverage are tied to the assessment block.
+Run a selector search and open **Managed TVL and LP holdings**. After sign-in, the panel reads the latest
+cached Infura snapshot for deployments in both the current inventory and the server operator's verified list.
+It filters that scope using the recorded local selector index. A completed incident review is optional for this view.
+
+Rank by **Held LP value** or **Pool TVL** separately. Pool TVL uses the matched pool's on-chain USD estimate in the
+configured public pool sample. For holdings, the service measures supported fungible LP tokens held by a scoped
+deployment and values its share of pool backing at the same block. V3 and V4 position NFTs are outside the fungible
+LP sample. Missing readings stay unavailable and stale snapshots are marked. [Pool and price coverage](lp-pools.md)
 
 For a self-hosted instance, generate a read-only viewer credential with `openssl rand -hex 32`. Put it in
 `BLAST_LP_VIEWER_TOKEN` in the protected service environment and restart the service. Keep it distinct from the
 admin and API tokens, and keep `BLAST_ADMIN_TOKEN` configured. Give the viewer credential to the intended reader
-through a private channel. They can sign in directly in the managed panel or at `/login`. Viewer access loads saved
+through a private channel. They can sign in directly in the managed panel or at `/login`. Viewer access opens the managed
 rankings. Opening full reviews and editing the inventory use administrator access.
 
 After independently verifying control for each deployment, set `BLAST_MANAGED_LP_SCOPE` in the protected service

@@ -110,6 +110,33 @@ function searchCoverage(chainId: number) {
   return { chainId, ...row };
 }
 
+/**
+ * Apply a selector filter only to a caller-supplied inventory. Read index facts for those addresses
+ * and their stored implementation links. The caller establishes the authorized scope before this lookup.
+ */
+export function filterIndexedDeployments(chainId: number, addresses: readonly string[], query: string): Set<string> {
+  const selector = parseSelectorInput(query);
+  if (selector === null || !addresses.length) return new Set();
+  const candidates = rowsByAddress(chainId, addresses);
+  const targetOf = (row: IndexedRow) => {
+    if (row.seen_status === 'nocode' || row.code_proxy === 'blueprint') return null;
+    if (isMinimal(row)) return row.code_target;
+    return row.seen_status === 'mismatch' ? null : row.implementation;
+  };
+  const links = new Map(rowsByAddress(chainId, candidates.flatMap((row) => {
+    const target = targetOf(row);
+    return target && target !== row.address ? [target] : [];
+  })).map((row) => [row.address, row]));
+  const matches = stmt(`SELECT 1 FROM bytecode_code b
+    JOIN bytecode_selectors s ON s.code_id = b.id
+    WHERE b.code_hash = ? AND s.selector = ? AND COALESCE(b.proxy, '') != 'blueprint'`);
+  const direct = (row?: IndexedRow) => !!row?.effective_hash && !!matches.get(row.effective_hash, selector);
+  return new Set(candidates.filter((row) => {
+    const target = targetOf(row);
+    return direct(row) || (target && direct(links.get(target)));
+  }).map((row) => row.address));
+}
+
 function namesFromCache(selector?: number, name?: string): { selector: number; signature: string }[] {
   const out: { selector: number; signature: string }[] = [];
   // This is the small local naming cache, never a deployment/source scan. LIKE is only a prefilter: every cached

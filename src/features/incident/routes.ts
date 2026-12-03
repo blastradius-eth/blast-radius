@@ -2,10 +2,12 @@ import { CHAINS, chainLabel, isChainId } from '../../chains.ts';
 import { getJob, submitJob } from '../../core/jobs.ts';
 import { httpError, type Ctx, type Route } from '../../core/registry.ts';
 import { stmt } from '../../db/db.ts';
+import { filterIndexedDeployments } from '../bytecode/function-search.ts';
 import { localTrusted } from '../../server/security.ts';
 import { inspectRuntimeCode, renderRuntimeCode } from './code.ts';
 import { ADDRESS, InventoryValidationError, loadInventory, saveInventory, type ManagedDeployment, type InventoryState } from './inventory.ts';
-import { managedFunctionLiquidity, savedFunctionLiquidity } from './function-liquidity.ts';
+import { managedFunctionLiquidity, savedFunctionLiquidity, verifiedManagedDeployments } from './function-liquidity.ts';
+import { measureManagedLiquidity } from './managed-market.ts';
 import {
   annotateReview, attachReviewJob, createReview, listReviews, reviewView, REVIEW_STATUSES, storedReview,
   type Annotation, type Seed,
@@ -158,6 +160,44 @@ async function startReview(ctx: Ctx): Promise<void> {
   ctx.send(202, { id: reviewId, status: getJob(job.id)?.status ?? 'queued' });
 }
 
+function managedLiquidityQuery(ctx: Ctx) {
+  const admin = ctx.server.adminRequired && ctx.auth.admin && ctx.auth.via !== 'none';
+  if (!admin && ctx.auth.lpViewer !== true) throw httpError(403, 'Sign in with an LP viewer or administrator token.');
+  const query = ctx.url.searchParams;
+  const selector = query.get('selector')?.toLowerCase();
+  if (!selector || !/^0x[0-9a-f]{8}$/.test(selector)) throw httpError(400, 'Enter a four-byte hex selector.');
+  const chainArg = query.get('chainId');
+  if (query.size !== (chainArg === null ? 1 : 2)) throw httpError(400, 'Use only selector and chainId filters.');
+  return { selector, chain: chainArg === null ? undefined : chainId(chainArg) };
+}
+
+async function liveManagedLiquidity(ctx: Ctx) {
+  const { selector, chain } = managedLiquidityQuery(ctx);
+  let scoped: ReturnType<typeof verifiedManagedDeployments>;
+  try { scoped = verifiedManagedDeployments(); }
+  catch {
+    throw httpError(409, 'Recorded LP holdings are unavailable because the approved scope could not be loaded.');
+  }
+  const { scopeStatus, entries } = scoped;
+  const matches = new Set<string>();
+  for (const { id } of CHAINS) {
+    if (chain !== undefined && id !== chain) continue;
+    const addresses = entries.filter((entry) => entry.chainId === id).map((entry) => entry.address);
+    for (const address of filterIndexedDeployments(id, addresses, selector)) matches.add(`${id}:${address}`);
+  }
+  // The reader's fixed, cached work is keyed to the verified inventory. The selector only filters this response.
+  if (!matches.size) { ctx.send(200, { source: 'Infura', selector, scopeStatus, rows: [] }); return; }
+  const measured = await measureManagedLiquidity(entries);
+  // An inventory entry removed while the reader was in flight must not be returned.
+  const current = verifiedManagedDeployments();
+  const currentKeys = new Set(current.entries.map(({ chainId, address }) => `${chainId}:${address}`));
+  const rows = measured.filter(({ chainId, address }) => {
+    const key = `${chainId}:${address}`;
+    return currentKeys.has(key) && matches.has(key);
+  });
+  ctx.send(200, { source: 'Infura', selector, scopeStatus: current.scopeStatus, rows });
+}
+
 export const ROUTES: Route[] = [
   {
     method: 'GET', path: route('/function-liquidity'), rateLimit: 30, lpViewer: true,
@@ -182,17 +222,8 @@ export const ROUTES: Route[] = [
     method: 'GET', path: route('/managed-liquidity'), rateLimit: 30, lpViewer: true,
     describe: 'Read recorded pool and LP values for the operator-verified managed scope',
     handler(ctx) {
-      const admin = ctx.server.adminRequired && ctx.auth.admin && ctx.auth.via !== 'none';
-      if (!admin && ctx.auth.lpViewer !== true) throw httpError(403, 'Sign in with an LP viewer or administrator token.');
-      const query = ctx.url.searchParams;
-      const selector = query.get('selector');
-      if (selector === null || !/^0x[0-9a-f]{8}$/i.test(selector)) throw httpError(400, 'Enter a four-byte hex selector.');
-      const chainArg = query.get('chainId');
-      if (query.size !== (chainArg === null ? 1 : 2)) {
-        throw httpError(400, 'Use only selector and chainId filters.');
-      }
-      const selectedChain = chainArg === null ? undefined : chainId(chainArg);
-      try { ctx.send(200, managedFunctionLiquidity(selector, selectedChain)); }
+      const { selector, chain } = managedLiquidityQuery(ctx);
+      try { ctx.send(200, managedFunctionLiquidity(selector, chain)); }
       catch (e) {
         if (e instanceof InventoryValidationError || e instanceof Error && (e.message.startsWith('BLAST_INCIDENT_INVENTORY') || e.message.startsWith('The saved incident inventory'))) {
           throw httpError(409, 'Recorded LP holdings are unavailable because the approved scope could not be loaded.');
@@ -200,6 +231,11 @@ export const ROUTES: Route[] = [
         throw e;
       }
     },
+  },
+  {
+    method: 'GET', path: route('/managed-liquidity-live'), rateLimit: 30, lpViewer: true,
+    describe: 'Read Infura pool TVL and LP balances for the operator-verified managed scope',
+    handler: liveManagedLiquidity,
   },
   {
     method: 'GET', path: route('/inventory'), rateLimit: 60, describe: 'Read the private managed deployment inventory',

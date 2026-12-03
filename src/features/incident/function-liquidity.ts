@@ -267,6 +267,16 @@ function managedScope(): Set<string> | null {
   return keys;
 }
 
+/** The live reader receives only the intersection of the managed inventory and the verified operator scope. */
+export function verifiedManagedDeployments() {
+  const scope = managedScope();
+  if (!scope) return { scopeStatus: 'unconfigured' as const, entries: [] };
+  return {
+    scopeStatus: 'ready' as const,
+    entries: loadInventory().entries.filter(({ chainId, address }) => scope.has(`${chainId}:${address}`)),
+  };
+}
+
 export function managedFunctionLiquidity(selector: string, chainId?: number) {
   const normalized = selector.toLowerCase();
   const scope = managedScope();

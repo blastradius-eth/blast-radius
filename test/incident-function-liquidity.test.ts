@@ -18,7 +18,8 @@ const admin = 'saved-function-liquidity-admin-0123456789';
 const reader = 'saved-function-liquidity-reader-0123456789';
 const lpViewer = 'saved-function-liquidity-lp-viewer-0123456789';
 const env = prepareEnv({ features: 'incident,bytecode,valuation', featuresDir: fileURLToPath(new URL('../src/features', import.meta.url)),
-  env: { BLAST_BYTECODE_CATCH_UP: 'off', BLAST_VALUATION_HOLDINGS_MAX: '0' } });
+  env: { BLAST_BYTECODE_CATCH_UP: 'off', BLAST_VALUATION_HOLDINGS_MAX: '0', INFURA_PROJECT_IDS: '',
+    ...Object.fromEntries([1, 10, 137, 8453, 42161].map((id) => [`RPC_URLS_${id}`, 'https://fixture-rpc.invalid'])) } });
 const { db, d } = await bootTest(env);
 const { saveInventory } = await import('../src/features/incident/inventory.ts');
 saveInventory([{ chainId: 1, address: A }, { chainId: 8453, address: B }, { chainId: 1, address: C }, { chainId: 137, address: D }, { chainId: 10, address: F }]);
@@ -310,4 +311,40 @@ test('held LP values require recorded balances and exclude pool-wide reserves an
   assert.equal(rows.get(B)?.exposureStatus, 'unavailable');
   assert.equal(rows.get(C)?.exposure.categories.heldLp.knownUsd, 60);
   assert.equal(rows.get(D)?.exposureStatus, 'unavailable');
+});
+
+test('live managed liquidity applies auth, the current verified scope and indexed selector before measuring', async () => {
+  const { analyzeHex } = await import('../src/features/bytecode/analyze.ts');
+  const { storeAnalysis } = await import('../src/features/bytecode/store.ts');
+  const analysis = analyzeHex(withTransfer);
+  assert.ok(analysis);
+  const codeHash = hash(withTransfer);
+  storeAnalysis(codeHash, Buffer.from(withTransfer.slice(2), 'hex'), analysis);
+  const index = d.prepare("INSERT INTO contracts (chain_id,address,status,discovered_at,verified,name,code_hash) VALUES (?,?,'fetched',0,0,'Fixture',?)");
+  for (const [chain, addr] of [[1, A], [1, C], [1, OUTSIDE], [8453, B]] as const) index.run(chain, addr, codeHash);
+  saveInventory([{ chainId: 1, address: A }, { chainId: 1, address: C }, { chainId: 8453, address: B }]);
+  const read = (params: Record<string, string>, token: string | null = lpViewer) =>
+    access(`/api/incident/managed-liquidity-live?${new URLSearchParams(params)}`, token);
+  const previous = process.env.BLAST_MANAGED_LP_SCOPE;
+  try {
+    delete process.env.BLAST_MANAGED_LP_SCOPE;
+    assert.equal((await read({ selector: TRANSFER }, null)).status, 401);
+    assert.equal((await read({ selector: TRANSFER }, reader)).status, 403);
+    assert.deepEqual((await read({ selector: TRANSFER })).body, { source: 'Infura', selector: TRANSFER, scopeStatus: 'unconfigured', rows: [] });
+    process.env.BLAST_MANAGED_LP_SCOPE = JSON.stringify([
+      { chainId: 1, address: A }, { chainId: 1, address: OUTSIDE }, { chainId: 8453, address: B },
+    ]);
+    const result = await read({ selector: TRANSFER, chainId: '1' });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers['cache-control'], 'no-store');
+    assert.equal(result.body.source, 'Infura');
+    assert.deepEqual(result.body.rows.map(({ chainId, address, heldLpUsd, matchedPoolUsd }: any) =>
+      [chainId, address, heldLpUsd, matchedPoolUsd]), [[1, A, null, null]]);
+    assert.deepEqual((await read({ selector: BALANCE })).body.rows, []);
+    assert.equal((await read({ selector: TRANSFER, address: OUTSIDE })).status, 400);
+    assert.equal(remoteCalls, 0, 'unconfigured Infura remains unavailable without other provider calls');
+  } finally {
+    if (previous === undefined) delete process.env.BLAST_MANAGED_LP_SCOPE;
+    else process.env.BLAST_MANAGED_LP_SCOPE = previous;
+  }
 });

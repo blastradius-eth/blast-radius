@@ -1,7 +1,13 @@
-import { $, api, chainBadge, dateTime, html, num, setBusy, setHTML, SIGN_IN_URL, usd } from '../../lib.js';
+import { $, api, chainBadge, dateTime, html, isBusy, num, setBusy, setHTML, SIGN_IN_URL, usd } from '../../lib.js';
 import { functionExplorerAddress } from './function-search-logic.js';
 
-const value = (amount) => Number.isFinite(amount) ? usd(amount) : 'Unavailable';
+const smallUsd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumSignificantDigits: 4 });
+
+function value(amount, empty = 'Unavailable') {
+  if (!Number.isFinite(amount)) return empty;
+  return amount > 0 && amount < 1 ? smallUsd.format(amount) : usd(amount);
+}
+
 const amountForSort = (amount) => Number.isFinite(amount) ? amount : -Infinity;
 
 function heldAmount(position) {
@@ -20,7 +26,7 @@ export function mountManagedLiquidity(host, { selector, chainId }) {
   let sort = 'heldLpUsd';
   setHTML(host, html`<details class="card managed-lp" data-managed-lp>
     <summary>Managed TVL and LP holdings</summary>
-    <p class="hint">Saved observations for deployments whose control the server operator has verified.</p>
+    <p class="hint">Infura liquidity for matching deployments in the operator’s verified inventory.</p>
     <div data-managed-lp-content aria-live="polite"></div>
   </details>`);
   const details = $('[data-managed-lp]', host);
@@ -33,9 +39,12 @@ export function mountManagedLiquidity(host, { selector, chainId }) {
       <td>${Number.isFinite(row[sort]) ? num(i + 1) : '—'}</td>
       <td>${chainBadge(row.chainId)}</td>
       <td>${functionExplorerAddress(row.chainId, row.address)}
-        <div class="hint small">Block ${row.block} · ${dateTime(row.recordedAt)}</div>
-        ${row.positions?.length ? html`<details class="managed-lp-positions"><summary>${num(row.positions.length)} recorded LP ${row.positions.length === 1 ? 'position' : 'positions'}</summary>
-          <ul>${row.positions.map((position) => html`<li><strong>${heldAmount(position)} ${position.lpTokenMeta?.symbol ?? 'LP base units'}</strong> · ${value(position.knownUsd)}
+        ${row.block ? html`<div class="hint small">Block ${row.block}${row.recordedAt ? ` · ${dateTime(row.recordedAt)}` : ''}</div>` : ''}
+        ${row.exposureStatus === 'unavailable' ? html`<div class="hint small">Snapshot unavailable</div>` : ''}
+        ${row.stale ? html`<div class="hint small">Stale snapshot</div>` : ''}
+        ${row.partial ? html`<div class="hint small">Partial coverage</div>` : ''}
+        ${row.positions?.length ? html`<details class="managed-lp-positions"><summary>${num(row.positions.length)} LP ${row.positions.length === 1 ? 'position' : 'positions'}</summary>
+          <ul>${row.positions.map((position) => html`<li><strong>${heldAmount(position)} ${position.lpTokenMeta?.symbol ?? 'LP base units'}</strong> · ${value(position.knownUsd, 'Unpriced')}
             <div class="hint small">Backing pool ${functionExplorerAddress(row.chainId, position.backingPool)}</div></li>`)}</ul>
         </details>` : ''}
       </td>
@@ -55,25 +64,28 @@ export function mountManagedLiquidity(host, { selector, chainId }) {
 
   async function load() {
     if (!live()) return;
-    setHTML(content, html`<p class="hint" role="status">Loading recorded liquidity…</p>`);
+    setHTML(content, html`<p class="hint" role="status">Loading liquidity from Infura…</p>`);
     const query = new URLSearchParams({ selector });
     if (chainId !== null) query.set('chainId', String(chainId));
     try {
-      const result = await api(`/api/incident/managed-liquidity?${query}`, { signal: life.signal });
+      const result = await api(`/api/incident/managed-liquidity-live?${query}`, { signal: life.signal });
       if (!live()) return;
-      if (result?.selector !== selector.toLowerCase() || !Array.isArray(result.rows)) throw new Error('The saved liquidity response was incomplete.');
+      if (result?.source !== 'Infura' || result.selector !== selector.toLowerCase()
+        || !['ready', 'unconfigured'].includes(result.scopeStatus) || !Array.isArray(result.rows)) {
+        throw new Error('The Infura liquidity response was incomplete.');
+      }
       if (result.scopeStatus === 'unconfigured') {
-        setHTML(content, html`<p class="hint">Your sign-in works. The server operator needs to configure the verified deployment scope before this view can show rankings.</p>`);
+        setHTML(content, html`<p class="hint">Signed in. Ask the server operator to configure a verified deployment scope.</p>`);
         return;
       }
       rows = result.rows;
       if (!rows.length) {
-        setHTML(content, html`<p class="hint">No completed observations match this selector and chain in the verified inventory.</p>`);
+        setHTML(content, html`<p class="hint">No verified deployments match this selector and chain in the local index.</p>`);
         return;
       }
       setHTML(content, html`<div class="managed-lp-toolbar"><label class="field"><span class="lbl">Rank by</span>
         <select data-managed-lp-sort><option value="heldLpUsd">Held LP value</option><option value="matchedPoolUsd">Pool TVL</option></select></label>
-        <span class="hint">Recorded USD estimates at the assessment block</span></div>
+        <span class="hint">USD estimates at the displayed block. Held LP checks cover sampled Uniswap V2 and Curve pools.</span></div>
         <div class="tablewrap" tabindex="0" role="region" aria-label="Managed contract liquidity">
           <table class="simple managed-lp-table"><thead><tr><th>Rank</th><th>Chain</th><th>Deployment</th><th class="num">Pool TVL</th><th class="num">Held LP value</th></tr></thead>
           <tbody data-managed-lp-rows></tbody></table>
@@ -107,7 +119,7 @@ export function mountManagedLiquidity(host, { selector, chainId }) {
     if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-managed-lp-sign-in')) return;
     event.preventDefault();
     const button = $('button', form);
-    if (button.disabled) return;
+    if (isBusy(button)) return;
     const field = $('input', form);
     const status = $('[data-managed-lp-login-status]', form);
     setBusy(button, true);

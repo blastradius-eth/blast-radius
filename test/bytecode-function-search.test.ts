@@ -21,6 +21,7 @@ const env = prepareEnv({
 const { d, db } = await bootTest(env);
 const { analyzeHex } = await import('../src/features/bytecode/analyze.ts');
 const { storeAnalysis } = await import('../src/features/bytecode/store.ts');
+const { filterIndexedDeployments } = await import('../src/features/bytecode/function-search.ts');
 const { rpc } = await import('../src/sources/rpc.ts');
 const { startServer } = await import('../src/server/server.ts');
 const { stopJobs } = await import('../src/core/jobs.ts');
@@ -298,4 +299,11 @@ test('malformed input and invalid paging/chain filters return 400 instead of bro
     if (q && /^0x/i.test(q)) assert.match(result.body.error, /exactly 8 hex digits/);
   }
   assert.equal(remoteCalls, 0);
+});
+
+test('inventory filtering preserves direct and one-hop interface matches within the supplied addresses', () => {
+  const scope = [1, 2001, 2002, 2003, 2008, 2009, 2011, 2012, 2013, 2014, 2016, 3009].map(address);
+  assert.deepEqual([...filterIndexedDeployments(1, scope, selector(action))].sort(), [1, 2001, 2002, 2003].map(address));
+  assert.deepEqual([...filterIndexedDeployments(10, [address(1), address(2001)], selector(action))], [address(1)]);
+  assert.deepEqual([...filterIndexedDeployments(1, [address(1)], 'invalid')], []);
 });
