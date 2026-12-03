@@ -256,6 +256,8 @@ export type ServerOptions = {
   apiToken?: string;
   /** Default: BLAST_ADMIN_TOKEN. */
   adminToken?: string;
+  /** Default: BLAST_LP_VIEWER_TOKEN, for read-only access to the saved LP ranking. */
+  lpViewerToken?: string;
   /** Default: BLAST_TRUST_PROXY=1. */
   trustProxy?: boolean;
   /** Default: BLAST_ALLOW_PUBLIC=1. */
@@ -275,6 +277,7 @@ export async function startServer(opts: number | ServerOptions = {}): Promise<ht
   const port = o.port ?? config.port;
   const apiToken = 'apiToken' in o ? o.apiToken?.trim() || undefined : envToken('BLAST_API_TOKEN');
   const adminToken = 'adminToken' in o ? o.adminToken?.trim() || undefined : envToken('BLAST_ADMIN_TOKEN');
+  const lpViewerToken = 'lpViewerToken' in o ? o.lpViewerToken?.trim() || undefined : envToken('BLAST_LP_VIEWER_TOKEN');
   const trustProxy = o.trustProxy ?? process.env.BLAST_TRUST_PROXY === '1';
   const allowPublic = o.allowPublic ?? process.env.BLAST_ALLOW_PUBLIC === '1';
   const loopback = isLoopbackHost(host);
@@ -294,6 +297,11 @@ export async function startServer(opts: number | ServerOptions = {}): Promise<ht
     if (t.length < MIN_PUBLIC_TOKEN) log.warn(`${name} is only ${t.length} characters; use ${MIN_PUBLIC_TOKEN} or more random characters.`);
   }
   if (apiToken && adminToken && apiToken === adminToken) log.warn('BLAST_API_TOKEN and BLAST_ADMIN_TOKEN are the same, so every API user can write.');
+  if (lpViewerToken) {
+    if (!adminToken || lpViewerToken === adminToken || lpViewerToken === apiToken || lpViewerToken.length < MIN_PUBLIC_TOKEN)
+      throw new Error(`BLAST_LP_VIEWER_TOKEN requires BLAST_ADMIN_TOKEN and a distinct token of at least ${MIN_PUBLIC_TOKEN} characters.`);
+    addSecret(lpViewerToken);
+  }
   const privateNote = privateFetchEnvNote();
   if (privateNote) log.warn(privateNote);
 
@@ -313,6 +321,7 @@ export async function startServer(opts: number | ServerOptions = {}): Promise<ht
   configureSecurity(info, {
     apiToken,
     adminToken,
+    lpViewerToken,
     allowedHosts: o.allowedHosts ?? (process.env.BLAST_ALLOWED_HOSTS ?? '').split(','),
   });
 

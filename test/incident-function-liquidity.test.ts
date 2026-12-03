@@ -16,6 +16,7 @@ const withTransfer = runtime(TRANSFER), withBalance = runtime(BALANCE);
 const A = address(1), B = address(2), C = address(3), D = address(4), OUTSIDE = address(5), F = address(6);
 const admin = 'saved-function-liquidity-admin-0123456789';
 const reader = 'saved-function-liquidity-reader-0123456789';
+const lpViewer = 'saved-function-liquidity-lp-viewer-0123456789';
 const env = prepareEnv({ features: 'incident,bytecode,valuation', featuresDir: fileURLToPath(new URL('../src/features', import.meta.url)),
   env: { BLAST_BYTECODE_CATCH_UP: 'off', BLAST_VALUATION_HOLDINGS_MAX: '0' } });
 const { db, d } = await bootTest(env);
@@ -76,7 +77,7 @@ for (const chainId of [1, 10, 137, 8453, 42161]) {
 const { startServer } = await import('../src/server/server.ts');
 const { stopServices } = await import('../src/core/services.ts');
 const { stopJobs } = await import('../src/core/jobs.ts');
-const server = await startServer({ port: 0, host: '127.0.0.1', apiToken: reader, adminToken: admin });
+const server = await startServer({ port: 0, host: '127.0.0.1', apiToken: reader, adminToken: admin, lpViewerToken: lpViewer });
 await stopServices('read-only saved-history fixture');
 const port = (server.address() as AddressInfo).port;
 after(async () => {
@@ -85,15 +86,17 @@ after(async () => {
   globalThis.fetch = realFetch; for (const restore of restores) restore();
   db.closeDb(); env.cleanup(); assert.equal(remoteCalls, 0);
 });
-async function request(params: Record<string, string>, token: string | null = admin, method = 'GET') {
-  return await new Promise<{ status: number; body: any }>((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: `/api/incident/function-liquidity?${new URLSearchParams(params)}`, method,
-      headers: token ? { authorization: `Bearer ${token}` } : {} }, (res) => {
+async function access(path: string, token: string | null = admin, method = 'GET', body?: unknown, cookie?: string) {
+  return await new Promise<{ status: number; body: any; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) } }, (res) => {
       let text = ''; res.setEncoding('utf8'); res.on('data', (part) => { text += part; });
-      res.on('end', () => { try { resolve({ status: res.statusCode ?? 0, body: JSON.parse(text) }); } catch (error) { reject(error); } });
-    }); req.on('error', reject); req.end();
+      res.on('end', () => { try { resolve({ status: res.statusCode ?? 0, body: JSON.parse(text), headers: res.headers }); } catch (error) { reject(error); } });
+    }); req.on('error', reject); req.end(body !== undefined ? JSON.stringify(body) : undefined);
   });
 }
+const request = (params: Record<string, string>, token: string | null = admin, method = 'GET') =>
+  access(`/api/incident/function-liquidity?${new URLSearchParams(params)}`, token, method);
 
 test('saved LP history is private and accepts only selectors and supported numeric chain filters', async () => {
   assert.equal((await request({ selector: TRANSFER }, null)).status, 401);
@@ -112,6 +115,7 @@ test('latest completed observations are selected before selector filtering and i
   assert.equal(result.status, 200);
   assert.equal(result.body.selector, TRANSFER);
   assert.equal(result.body.reviewLimit, 25);
+  assert.equal(result.body.canOpenReview, true);
   assert.deepEqual(result.body.rows.map((row: any) => [row.chainId, row.address]), [[1, C], [10, F], [8453, B]]);
   assert.equal(result.body.rows[0].reviewId, old);
   assert.equal(result.body.rows[0].recordedAt, 11);
@@ -132,6 +136,75 @@ test('latest completed observations are selected before selector filtering and i
   const filtered = await request({ selector: TRANSFER, chainId: '8453' });
   assert.deepEqual(filtered.body.rows.map((row: any) => row.address), [B]);
   assert.equal((d.prepare('SELECT total_changes() n').get() as { n: number }).n, before, 'GET performs no database writes or analysis-cache fills');
+  assert.equal(remoteCalls, 0);
+});
+
+test('LP-only bearer and cookie access returns a held-LP display projection without private review or pool-wide data', async () => {
+  const marker = 'private-analyst-internal-data-must-not-leak';
+  const stored = d.prepare('SELECT result FROM incident_reviews WHERE id = ?').get(old) as { result: string };
+  const result = JSON.parse(stored.result);
+  const target = result.matches.find((match: any) => match.address === C);
+  const saved = target.exposure;
+  const sourceAsset = saved.categories.matchedPool.assets[0];
+  const heldAsset = { ...sourceAsset, rawAmount: '100000000000000000', amount: 0.1, usd: 200,
+    provenance: [marker], notes: [marker], internalDebug: marker,
+    price: { ...sourceAsset.price, note: marker, internalDebug: marker } };
+  saved.categories.heldLp = { status: 'partial', knownUsd: 200, pools: [], assets: [heldAsset], unknowns: [marker], internalDebug: marker,
+    positions: [{ token: address(88), backingPool: address(75), kind: 'v2', heldRaw: '10000000000000000000', supplyRaw: '100000000000000000000', share: 0.1,
+      knownUsd: 200, status: 'partial', assets: [heldAsset], unknowns: [marker], provenance: [marker], internalDebug: marker,
+      lpTokenMeta: { symbol: 'FIXTURE-LP', decimals: 18, internalDebug: marker } }],
+    evidence: { finding: 'assets-observed', checkedCandidates: 35, nonzeroCandidates: 1, excludedNotDeployed: 5,
+      unresolvedCandidates: 0, unsupportedCandidates: 0, unpricedAssets: 0, scopeIncomplete: true, knownUsdIsLowerBound: true,
+      notes: [marker], internalDebug: marker } };
+  saved.coverage = { complete: false, heldCandidates: 40, heldCandidatesChecked: 35, heldCandidatesTruncated: 0,
+    limits: { heldTokens: 50, internalDebug: marker }, factories: [{ address: OUTSIDE, name: marker }], quoteTokens: [OUTSIDE], internalDebug: marker };
+  saved.notes = [marker]; saved.overlaps = [{ reviewId: old, note: marker }]; saved.internalDebug = marker;
+  d.prepare('UPDATE incident_reviews SET result = ? WHERE id = ?').run(JSON.stringify(result), old);
+
+  const before = (d.prepare('SELECT total_changes() n').get() as { n: number }).n;
+  const viewed = await request({ selector: TRANSFER }, lpViewer);
+  assert.equal(viewed.status, 200);
+  assert.equal(viewed.body.canOpenReview, false);
+  const row = viewed.body.rows.find((entry: any) => entry.address === C);
+  assert.deepEqual(Object.keys(row).sort(), ['address', 'block', 'chainId', 'exposure', 'exposureStatus', 'recordedAt']);
+  assert.equal(row.exposureStatus, 'ready');
+  assert.deepEqual(Object.keys(row.exposure.categories), ['heldLp']);
+  assert.equal(row.exposure.categories.heldLp.knownUsd, 200);
+  const position = row.exposure.categories.heldLp.positions[0];
+  assert.equal(position.heldRaw, '10000000000000000000');
+  assert.deepEqual(position.lpTokenMeta, { symbol: 'FIXTURE-LP', decimals: 18 });
+  assert.equal(position.assets[0].rawAmount, '100000000000000000');
+  assert.equal('rawBalance' in position.assets[0], false, 'full backing-pool balances are not part of the LP-only display projection');
+  assert.equal(row.exposure.coverage.heldCandidatesChecked, 35);
+  assert.deepEqual(Object.keys(row.exposure.coverage).sort(), ['complete', 'heldCandidates', 'heldCandidatesChecked', 'heldCandidatesTruncated', 'limits']);
+  const serialized = JSON.stringify(viewed.body);
+  assert.equal(serialized.includes(marker), false);
+  assert.equal(serialized.includes(old), false);
+  assert.equal(serialized.includes('blockHash'), false);
+  assert.equal(serialized.includes('matchedPool'), false);
+  assert.equal(serialized.includes('associatedPools'), false);
+  assert.equal((d.prepare('SELECT total_changes() n').get() as { n: number }).n, before, 'LP viewer GET is also database read-only');
+  const full = (await request({ selector: TRANSFER })).body;
+  assert.equal(full.canOpenReview, true);
+  assert.equal(full.rows.find((entry: any) => entry.address === C).reviewId, old);
+  assert.equal(full.rows.find((entry: any) => entry.address === C).exposure.categories.matchedPool.knownUsd, 2000);
+
+  for (const [path, method, body] of [
+    ['/api/incident/inventory', 'GET'], ['/api/incident/reviews', 'GET'], [`/api/incident/reviews/${old}`, 'GET'],
+    [`/api/incident/reviews/${old}/code`, 'GET'], ['/api/incident/inventory', 'PUT', { entries: [] }],
+    ['/api/incident/reviews', 'POST', {}], [`/api/incident/reviews/${old}/matches/1/${C}`, 'PATCH', { status: 'applicable' }],
+  ] as [string, string, unknown?][]) assert.ok([401, 403].includes((await access(path, lpViewer, method, body)).status), path);
+
+  const login = await access('/login', null, 'POST', { token: lpViewer });
+  assert.equal(login.status, 200);
+  assert.deepEqual(login.body, { ok: true, admin: false, lpViewer: true });
+  const cookie = login.headers['set-cookie']?.[0]?.split(';')[0];
+  assert.ok(cookie);
+  const cookieResponse = await access(`/api/incident/function-liquidity?selector=${TRANSFER}`, null, 'GET', undefined, cookie);
+  assert.equal(cookieResponse.status, 200);
+  assert.equal(cookieResponse.body.canOpenReview, false);
+  assert.equal(JSON.stringify(cookieResponse.body).includes(marker), false);
+  assert.ok([401, 403].includes((await access(`/api/incident/reviews/${old}`, null, 'GET', undefined, cookie)).status));
   assert.equal(remoteCalls, 0);
 });
 

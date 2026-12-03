@@ -109,13 +109,80 @@ function recordedSelectors(review: SavedReview): { selectors: Set<number>; codeH
   return { selectors: new Set(extractSelectors(body, disassemble(body)).selectors), codeHash };
 }
 
+/** LP-only credentials receive a display projection, never opaque private notes or the original saved objects. */
+function viewerExposure(exposure: IncidentExposure) {
+  const held = exposure.categories.heldLp;
+  const asset = (value: IncidentExposure['categories']['heldLp']['assets'][number]) => ({
+    token: value.token, symbol: value.symbol, decimals: value.decimals, rawAmount: value.rawAmount,
+    amount: value.amount, usd: value.usd,
+    ...(typeof value.capped === 'boolean' ? { capped: value.capped } : {}),
+    price: value.price ? {
+      usd: value.price.usd, source: value.price.source, confidence: value.price.confidence,
+      ...(nonnegative(value.price.capUsd) ? { capUsd: value.price.capUsd } : {}),
+    } : null,
+    provenance: [] as string[], notes: [] as string[],
+  });
+  const positions = held.positions.map((position) => ({
+    token: position.token, backingPool: position.backingPool,
+    kind: ['v2', 'curve'].includes(position.kind) ? position.kind : 'recorded',
+    heldRaw: position.heldRaw, supplyRaw: position.supplyRaw, share: position.share,
+    ...(position.lpTokenMeta && typeof position.lpTokenMeta.symbol === 'string' && position.lpTokenMeta.symbol.length <= 128
+      && Number.isInteger(position.lpTokenMeta.decimals) && position.lpTokenMeta.decimals >= 0 && position.lpTokenMeta.decimals <= 77
+      ? { lpTokenMeta: { symbol: position.lpTokenMeta.symbol, decimals: position.lpTokenMeta.decimals } } : {}),
+    knownUsd: position.knownUsd, status: STATUS.has(position.status) ? position.status : 'unknown', assets: position.assets.map(asset),
+    unknowns: position.unknowns.length ? ['Some recorded LP position checks were incomplete.'] : [],
+    provenance: [] as string[],
+  }));
+  const e = held.evidence;
+  const evidence = e ? {
+    finding: e.finding, checkedCandidates: e.checkedCandidates, nonzeroCandidates: e.nonzeroCandidates,
+    excludedNotDeployed: e.excludedNotDeployed, unresolvedCandidates: e.unresolvedCandidates,
+    unsupportedCandidates: e.unsupportedCandidates, unpricedAssets: e.unpricedAssets,
+    scopeIncomplete: e.scopeIncomplete, knownUsdIsLowerBound: e.knownUsdIsLowerBound,
+    notes: [
+      ...(e.scopeIncomplete ? ['LP token discovery is limited to the recorded candidates.'] : []),
+      ...(e.unpricedAssets ? ['Some positive backing assets have no recorded USD price.'] : []),
+      ...(new Set(positions.map((position) => position.backingPool.toLowerCase())).size < positions.length
+        ? ['Only the largest recorded claim per backing pool enters the known holdings value.'] : []),
+    ],
+  } : undefined;
+  const c = exposure.coverage;
+  const count = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
+  return {
+    chainId: exposure.chainId, address: exposure.address, block: exposure.block, timestamp: exposure.timestamp,
+    categories: { heldLp: {
+      status: held.status, knownUsd: held.knownUsd, positions, pools: [], assets: held.assets.map(asset),
+      unknowns: held.unknowns.length ? ['Some recorded LP holdings checks were incomplete.'] : [],
+      ...(evidence ? { evidence } : {}),
+    } },
+    coverage: {
+      complete: false,
+      ...(count(c.heldCandidates) ? { heldCandidates: c.heldCandidates } : {}),
+      ...(count(c.heldCandidatesChecked) ? { heldCandidatesChecked: c.heldCandidatesChecked } : {}),
+      ...(count(c.heldCandidatesTruncated) ? { heldCandidatesTruncated: c.heldCandidatesTruncated } : {}),
+      ...(c.limits && count(c.limits.heldTokens) ? { limits: { heldTokens: c.limits.heldTokens } } : {}),
+    },
+  };
+}
+
+function viewerRow(row: FunctionLiquidityRow) {
+  return {
+    chainId: row.chainId, address: row.address, block: row.block, recordedAt: row.recordedAt,
+    exposureStatus: row.exposureStatus,
+    ...(row.exposure ? { exposure: viewerExposure(row.exposure) } : {}),
+  };
+}
+
 /** Only this bounded completed-history query is read; timestamps and saved values remain historical evidence. */
-export function savedFunctionLiquidity(selector: string, chainId?: number) {
+export function savedFunctionLiquidity(selector: string, chainId?: number, options: { canOpenReview?: boolean } = {}) {
   const normalized = selector.toLowerCase();
+  const canOpenReview = options.canOpenReview !== false;
+  const response = (rows: FunctionLiquidityRow[]) => ({ selector: normalized, reviewLimit: FUNCTION_LIQUIDITY_REVIEW_LIMIT,
+    canOpenReview, rows: canOpenReview ? rows : rows.map(viewerRow) });
   const selectorNumber = parseInt(normalized.slice(2), 16);
   const managed = new Set(loadInventory().entries.filter((entry) => chainId === undefined || entry.chainId === chainId)
     .map((entry) => `${entry.chainId}:${entry.address}`));
-  if (!managed.size) return { selector: normalized, reviewLimit: FUNCTION_LIQUIDITY_REVIEW_LIMIT, rows: [] as FunctionLiquidityRow[] };
+  if (!managed.size) return response([]);
   const reviews = stmt(`SELECT r.id, recent.created_at, recent.finished_at, r.seed, r.result, r.snapshot
     FROM (
       SELECT r.rowid AS record_rowid, r.created_at, j.finished_at
@@ -160,5 +227,5 @@ export function savedFunctionLiquidity(selector: string, chainId?: number) {
     rows.push(row);
   }
   rows.sort((a, b) => a.chainId - b.chainId || a.address.localeCompare(b.address));
-  return { selector: normalized, reviewLimit: FUNCTION_LIQUIDITY_REVIEW_LIMIT, rows };
+  return response(rows);
 }

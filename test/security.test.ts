@@ -112,6 +112,14 @@ function call(port: number, method: string, p: string, headers: Record<string, s
 }
 const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
 
+test('LP access requires a separate strong credential and admin protection', async () => {
+  const lpViewerToken = 'c'.repeat(40);
+  await assert.rejects(serve({ lpViewerToken }), /requires BLAST_ADMIN_TOKEN/);
+  await assert.rejects(serve({ adminToken: ADMIN, lpViewerToken: ADMIN }), /requires BLAST_ADMIN_TOKEN/);
+  await assert.rejects(serve({ apiToken: API, adminToken: ADMIN, lpViewerToken: API }), /requires BLAST_ADMIN_TOKEN/);
+  await assert.rejects(serve({ adminToken: ADMIN, lpViewerToken: 'short' }), /requires BLAST_ADMIN_TOKEN/);
+});
+
 test('auth follows the route that answers: /API/... or a regex alternation cannot reach a feature route without the token', async () => {
   const port = await serve({ apiToken: API, adminToken: ADMIN });
   assert.equal((await call(port, 'GET', '/api/zzsec/secret')).status, 401);

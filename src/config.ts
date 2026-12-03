@@ -68,6 +68,7 @@ const SECRETS = [
   // HTTP access tokens (src/server/security.ts)
   process.env.BLAST_API_TOKEN?.trim(),
   process.env.BLAST_ADMIN_TOKEN?.trim(),
+  process.env.BLAST_LP_VIEWER_TOKEN?.trim(),
 ].filter((s): s is string => !!s && s.length >= 8);
 
 /** Add a secret (e.g. a token passed to startServer in code) to the redaction list. Values under 8 characters are ignored. */

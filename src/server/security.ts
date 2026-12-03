@@ -30,7 +30,8 @@ import { readBody } from './body.ts';
  * The server refuses to bind a non-loopback host without BLAST_API_TOKEN unless BLAST_ALLOW_PUBLIC=1 (server.ts).
  */
 
-type Secrets = { apiToken?: string; adminToken?: string; allowedHosts: string[] };
+type Secrets = { apiToken?: string; adminToken?: string; lpViewerToken?: string; allowedHosts: string[] };
+type TokenAccess = 'admin' | 'reader' | 'lpViewer';
 const secrets = new WeakMap<ServerInfo, Secrets>();
 
 /** Called by startServer: the tokens and host allow-list for one server (kept out of ctx). */
@@ -158,32 +159,37 @@ export function createSession(token: string, admin: boolean): string {
   return sid;
 }
 
-/** A live session for this server's current tokens: whether it was opened with the admin token. Null otherwise. */
-function lookupSession(sid: string, sec: Secrets): { admin: boolean } | null {
+function tokenAccess(token: string, sec: Secrets): TokenAccess | null {
+  if (!token) return null;
+  if (sec.adminToken && tokenEquals(token, sec.adminToken)) return 'admin';
+  if (sec.apiToken && tokenEquals(token, sec.apiToken)) return 'reader';
+  if (sec.lpViewerToken && tokenEquals(token, sec.lpViewerToken)) return 'lpViewer';
+  return null;
+}
+
+/** A live session for one of this server's current credentials. */
+function lookupSession(sid: string, sec: Secrets): TokenAccess | null {
   if (sid.length > 200) return null;
   const row = stmt('SELECT token_hash, expires_at FROM sessions WHERE id_hash = ?').get(sha(sid)) as { token_hash: string; expires_at: number } | undefined;
   if (!row || row.expires_at < now()) return null;
-  if (sec.adminToken && row.token_hash === sha(sec.adminToken)) return { admin: true };
-  if (sec.apiToken && row.token_hash === sha(sec.apiToken)) return { admin: !sec.adminToken };
+  if (sec.adminToken && row.token_hash === sha(sec.adminToken)) return 'admin';
+  if (sec.apiToken && row.token_hash === sha(sec.apiToken)) return 'reader';
+  if (sec.lpViewerToken && row.token_hash === sha(sec.lpViewerToken)) return 'lpViewer';
   return null; // made with a token this server no longer uses
 }
 
 const revokeSession = (sid: string) => void stmt('DELETE FROM sessions WHERE id_hash = ?').run(sha(sid));
 
 /** Which credential the request carries, and what it is worth on this server. */
-function resolveAuth(ctx: Ctx, sec: Secrets): { via: 'bearer' | 'cookie' | 'none'; valid: boolean; admin: boolean; bearer: boolean; expired: boolean } {
+function resolveAuth(ctx: Ctx, sec: Secrets): { via: 'bearer' | 'cookie' | 'none'; access: TokenAccess | null; expired: boolean } {
   const m = header(ctx, 'authorization')?.match(/^Bearer\s+(\S+)\s*$/i);
-  if (m) {
-    const admin = !!sec.adminToken && tokenEquals(m[1], sec.adminToken);
-    const valid = admin || (!!sec.apiToken && tokenEquals(m[1], sec.apiToken));
-    return { via: 'bearer', valid, admin: valid && (admin || !sec.adminToken), bearer: true, expired: false };
-  }
+  if (m) return { via: 'bearer', access: tokenAccess(m[1], sec), expired: false };
   const sid = parseCookies(header(ctx, 'cookie'))[COOKIE];
   if (sid) {
-    const s = lookupSession(sid, sec);
-    return s ? { via: 'cookie', valid: true, admin: s.admin, bearer: false, expired: false } : { via: 'none', valid: false, admin: false, bearer: false, expired: true };
+    const access = lookupSession(sid, sec);
+    return { via: access ? 'cookie' : 'none', access, expired: !access };
   }
-  return { via: 'none', valid: false, admin: false, bearer: false, expired: false };
+  return { via: 'none', access: null, expired: false };
 }
 
 /** A path under /api, whatever its letter case (dispatch decides by route; this is the fallback for unmatched paths). */
@@ -370,23 +376,30 @@ registerMiddleware({
     const needsToken = r ? !r.public : isApi(ctx.url.pathname);
     if (!r && !needsToken) return true; // static files: public, so the app can show the sign-in page
     const auth = resolveAuth(ctx, sec);
-    if (auth.bearer) {
+    const bearer = auth.via === 'bearer';
+    if (bearer) {
       const g = guessingBlocked(ctx);
       if (g.blocked) return tooManyFailures(ctx, g.retryAfterSec);
-      if (!auth.valid) countFailure(ctx);
+      if (!auth.access) countFailure(ctx);
     }
-    ctx.auth = { via: auth.valid ? auth.via : 'none', admin: sec.adminToken ? auth.valid && auth.admin : true };
+    const generalAccess = auth.access === 'admin' || auth.access === 'reader';
+    // Keep an LP-only session anonymous for general handlers. Its credential applies only to opted-in GET reads.
+    ctx.auth = { via: generalAccess ? auth.via : 'none', admin: !sec.adminToken || auth.access === 'admin' };
+    if (auth.access === 'lpViewer' && r?.lpViewer && (ctx.method === 'GET' || ctx.method === 'HEAD') && !isWriteRoute(ctx)) {
+      ctx.auth.lpViewer = true;
+      return true;
+    }
     if (!needsToken) return true; // a public route: the handler may look at ctx.auth, nobody is turned away
-    if (sec.apiToken && !auth.valid)
+    if (sec.apiToken && !generalAccess)
       return deny(
         ctx,
         401,
-        auth.bearer ? 'Invalid token.' : auth.expired ? 'Your session expired or was signed out: sign in again at /login.' : 'Authentication required: send Authorization: Bearer <token>, or sign in at /login in the browser.',
+        auth.access === 'lpViewer' ? 'This endpoint requires a general access or admin token.' : bearer ? 'Invalid token.' : auth.expired ? 'Your session expired or was signed out: sign in again at /login.' : 'Authentication required: send Authorization: Bearer <token>, or sign in at /login in the browser.',
         { 'www-authenticate': 'Bearer realm="blast-radius"' },
       );
     const write = isWriteRoute(ctx);
     if (write && sec.adminToken && !ctx.auth.admin)
-      return deny(ctx, auth.valid ? 403 : 401, 'This action needs the admin token (BLAST_ADMIN_TOKEN): send it as Authorization: Bearer <token>, or sign in with it at /login.');
+      return deny(ctx, auth.access ? 403 : 401, 'This action needs the admin token (BLAST_ADMIN_TOKEN): send it as Authorization: Bearer <token>, or sign in with it at /login.');
     if (ctx.auth.via === 'cookie' && (write || !SAFE.has(ctx.method)) && !sameOriginProven(ctx))
       return deny(ctx, 403, 'Cookie-authenticated requests that change state must come from this site (same-origin). Scripts should use Authorization: Bearer.');
     return true;
@@ -506,18 +519,18 @@ registerRoutes([
       const g = guessingBlocked(ctx);
       if (g.blocked) return void tooManyFailures(ctx, g.retryAfterSec);
       const { token, json } = await postedToken(ctx);
-      const admin = !!token && !!sec.adminToken && tokenEquals(token, sec.adminToken);
-      const ok = admin || (!!token && !!sec.apiToken && tokenEquals(token, sec.apiToken));
-      if (!ok) {
+      const access = tokenAccess(token, sec);
+      if (!access) {
         if (token) countFailure(ctx);
         return json
           ? ctx.send(401, { error: token ? 'That token is not valid for this server.' : 'Send {"token": "..."}' })
           : ctx.send(401, page('Sign in failed', form(token ? 'That token is not valid for this server.' : 'Enter the access token.')), HTML);
       }
-      const sid = createSession(token, admin);
+      const sid = createSession(token, access === 'admin');
       const cookies = [cookieHeader(ctx, COOKIE, sid, SESSION_DAYS * 86400), cookieHeader(ctx, LEGACY_COOKIE, '', 0)];
-      if (json) return ctx.send(200, { ok: true, admin: admin || !sec.adminToken }, undefined, { 'set-cookie': cookies });
-      ctx.send(303, '', 'text/plain; charset=utf-8', { location: '/', 'set-cookie': cookies });
+      const lpViewer = access === 'lpViewer';
+      if (json) return ctx.send(200, { ok: true, admin: !lpViewer && (access === 'admin' || !sec.adminToken), ...(lpViewer ? { lpViewer: true } : {}) }, undefined, { 'set-cookie': cookies });
+      ctx.send(303, '', 'text/plain; charset=utf-8', { location: lpViewer ? '/#/functions' : '/', 'set-cookie': cookies });
     },
   },
   {

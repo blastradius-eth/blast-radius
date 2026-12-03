@@ -1,5 +1,5 @@
 // Optional private view of completed review snapshots. This module never starts reviews or reads chain state.
-import { $, api, chainBadge, chainName, copyAndToast, dateTime, html, num, setHTML, short, usd } from '../../lib.js';
+import { $, api, chainBadge, chainName, copyAndToast, dateTime, html, num, setHTML, short, SIGN_IN_URL, usd } from '../../lib.js';
 import { lpOwnership, lpPositionBacking, lpTokenBalance, poolPair, recordedAmount, recordedHeldLp, recordedSymbol, sortRecordedRows } from './function-liquidity-logic.js';
 import { functionExplorerAddress } from './function-search-logic.js';
 
@@ -9,11 +9,11 @@ const measured = (n) => n !== null && n !== undefined && Number.isFinite(Number(
 export function mountRecordedLiquidity(host, { selector, chainId = null, signal } = {}) {
   const id = `recorded-function-liquidity-${++uid}`;
   const life = new AbortController();
-  const state = { open: false, stopped: false, sequence: 0, request: null, rows: [] };
+  const state = { open: true, stopped: false, sequence: 0, request: null, rows: [], canOpenReview: true };
   const live = () => !state.stopped && !life.signal.aborted && host.isConnected;
   setHTML(host, html`<div class="function-liquidity-heading"><div><div class="function-liquidity-title"><h3>LP holdings</h3><span class="badge">Private</span></div><p class="hint">Held LP tokens and their recorded share of pool backing for approved deployments in ${chainId === null ? 'the selected all-chain scope' : chainName(chainId)}.</p></div>
-    <button type="button" class="ghost" data-function-liquidity-toggle aria-expanded="false" aria-controls="${id}">Show LP holdings</button></div>
-    <div id="${id}" data-function-liquidity-body hidden role="region" aria-label="Private LP holdings"></div>`);
+    <button type="button" class="ghost" data-function-liquidity-toggle aria-expanded="true" aria-controls="${id}">Hide LP holdings</button></div>
+    <div id="${id}" data-function-liquidity-body role="region" aria-label="Private LP holdings"></div>`);
   const toggle = $('[data-function-liquidity-toggle]', host);
   const body = $('[data-function-liquidity-body]', host);
 
@@ -42,15 +42,17 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
       if (!live() || !state.open || own !== state.sequence) return;
       if (!data || !Array.isArray(data.rows) || String(data.selector).toLowerCase() !== String(selector).toLowerCase()) throw new Error('The server returned no recorded exposure for this selector.');
       state.rows = data.rows;
-      setHTML(body, html`<p class="hint">${num(state.rows.length)} deployments with saved observations from the last ${num(data.reviewLimit || 25)} completed reviews. Ranked by recorded USD backing, highest first.</p>
+      state.canOpenReview = data.canOpenReview !== false;
+      setHTML(body, html`<p class="hint">${num(state.rows.length)} deployments with saved observations from the last ${num(data.reviewLimit || 25)} completed reviews. Ranked by recorded USD backing, highest first. ${!state.canOpenReview ? html`<span>Read-only LP viewer access. <a href="/logout" data-function-lp-sign-out>Sign out</a></span>` : ''}</p>
         <div data-function-liquidity-rows></div>`);
       renderRows();
     } catch (e) {
       if (!live() || !state.open || own !== state.sequence || controller.signal.aborted) return;
       const unavailable = e?.status === 404;
       const privateAccess = e?.status === 401 || e?.status === 403;
-      setHTML(body, html`<p class="hint" role="status">${unavailable ? 'Recorded LP holdings are not enabled on this instance.' : privateAccess ? 'This private view requires local or administrator access to Incident Review.' : e?.message || String(e)}</p>
-        ${privateAccess && e?.message ? html`<p class="hint small">${e.message}</p>` : ''}
+      setHTML(body, html`${privateAccess
+        ? html`<p class="hint" role="status" data-function-lp-access-help><a href="${SIGN_IN_URL}" data-function-lp-sign-in>Sign in with an access token</a> to view LP holdings. Ask the instance operator for a read-only LP viewer token.</p>`
+        : html`<p class="hint" role="status">${unavailable ? 'Recorded LP holdings are not enabled on this instance.' : e?.message || String(e)}</p>`}
         <button type="button" class="link" data-function-liquidity-retry>Retry LP holdings</button>`);
     } finally { if (own === state.sequence) state.request = null; }
   }
@@ -63,11 +65,11 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
       setHTML(target, html`<p class="function-search-empty">No saved review observations for approved deployments in this chain selection.</p>`);
       return;
     }
-    setHTML(target, html`<div class="tablewrap"><table class="simple function-liquidity-table"><thead><tr><th scope="col">Rank</th><th scope="col">Approved deployment</th><th scope="col" aria-sort="descending">Held LP value <span class="faint small">USD</span></th><th scope="col">LP holdings and pool share</th><th scope="col">Snapshot and review</th></tr></thead><tbody>${rows.map((row, index) => {
+    setHTML(target, html`<div class="tablewrap"><table class="simple function-liquidity-table"><thead><tr><th scope="col">Rank</th><th scope="col">Approved deployment</th><th scope="col" aria-sort="descending">Held LP value <span class="faint small">USD</span></th><th scope="col">LP holdings and pool share</th><th scope="col">${state.canOpenReview ? 'Snapshot and review' : 'Snapshot'}</th></tr></thead><tbody>${rows.map((row, index) => {
       const holding = recordedHeldLp(row);
       return html`<tr data-function-liquidity-row="${row.chainId}:${row.address}"><td data-function-lp-rank>${holding.value === null ? '—' : num(index + 1)}</td><td>${chainBadge(row.chainId)}<div class="function-search-address">${functionExplorerAddress(row.chainId, row.address)}<button type="button" class="link" data-function-liquidity-copy="${row.address}" aria-label="${`Copy recorded deployment ${row.address}`}">Copy</button></div></td>
       ${heldValueCell(holding)}${holdingsCell(row.chainId, holding.category)}
-      <td><div>Block ${num(row.block)}</div><div class="function-liquidity-recorded small faint">Recorded ${row.recordedAt ? dateTime(row.recordedAt) : 'time unavailable'}</div>${/^ir_[0-9a-f]{24}$/.test(String(row.reviewId)) ? html`<a href="#/incident/${encodeURIComponent(row.reviewId)}">Open saved review</a>` : html`<span class="faint">Review link unavailable</span>`}<details class="small"><summary>Block hash</summary><span class="mono function-liquidity-hash">${row.blockHash || 'not recorded'}</span></details></td></tr>`;
+      <td><div>Block ${num(row.block)}</div><div class="function-liquidity-recorded small faint">Recorded ${row.recordedAt ? dateTime(row.recordedAt) : 'time unavailable'}</div>${state.canOpenReview ? html`${/^ir_[0-9a-f]{24}$/.test(String(row.reviewId)) ? html`<a href="#/incident/${encodeURIComponent(row.reviewId)}">Open saved review</a>` : html`<span class="faint">Review link unavailable</span>`}<details class="small"><summary>Block hash</summary><span class="mono function-liquidity-hash">${row.blockHash || 'not recorded'}</span></details>` : ''}</td></tr>`;
     })}</tbody></table></div>`);
   }
 
@@ -91,6 +93,7 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
     signal?.removeEventListener('abort', stop);
   }
   if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+  if (!state.stopped) void load();
   return { stop };
 }
 

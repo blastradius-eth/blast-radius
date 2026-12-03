@@ -160,18 +160,19 @@ async function startReview(ctx: Ctx): Promise<void> {
 
 export const ROUTES: Route[] = [
   {
-    method: 'GET', path: route('/function-liquidity'), rateLimit: 30,
+    method: 'GET', path: route('/function-liquidity'), rateLimit: 30, lpViewer: true,
     describe: 'Read private saved LP observations for a selector within the current managed inventory; no live work',
     handler(ctx) {
-      requireReviewer(ctx);
+      const canOpenReview = mayReview(ctx);
+      if (!canOpenReview && ctx.auth.lpViewer !== true) requireReviewer(ctx);
       const selector = ctx.url.searchParams.get('selector');
       if (selector === null || !/^0x[0-9a-f]{8}$/i.test(selector)) throw httpError(400, 'Enter a four-byte hex selector.');
       const chainArg = ctx.url.searchParams.get('chainId');
       const selectedChain = chainArg === null ? undefined : chainId(chainArg);
-      try { ctx.send(200, savedFunctionLiquidity(selector, selectedChain)); }
+      try { ctx.send(200, savedFunctionLiquidity(selector, selectedChain, { canOpenReview })); }
       catch (e) {
         if (e instanceof InventoryValidationError || e instanceof Error && (e.message.startsWith('BLAST_INCIDENT_INVENTORY') || e.message.startsWith('The saved incident inventory'))) {
-          throw httpError(409, e.message);
+          throw httpError(409, canOpenReview ? e.message : 'Recorded LP holdings are unavailable because the approved scope could not be loaded.');
         }
         throw e;
       }

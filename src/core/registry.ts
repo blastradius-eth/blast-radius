@@ -36,6 +36,8 @@ export type AuthInfo = {
   via: 'none' | 'bearer' | 'cookie';
   /** May call write routes (always true when BLAST_ADMIN_TOKEN is not set). */
   admin: boolean;
+  /** Authenticated with the scoped LP holdings credential. This does not confer general API access. */
+  lpViewer?: true;
 };
 
 /** Public facts about the server that answers the request (never secrets). */
@@ -126,6 +128,8 @@ export type Route = {
    * POST/PUT/PATCH/DELETE routes are always writes for features (the core marks POST /api/query write: false).
    */
   write?: boolean;
+  /** A private GET route that accepts the scoped LP holdings credential. */
+  lpViewer?: true;
   handler: (ctx: Ctx) => Promise<void> | void;
   /** Added: per-IP rate limit in requests per minute, enforced by the core rate-limit middleware (429 JSON). */
   rateLimit?: number;
