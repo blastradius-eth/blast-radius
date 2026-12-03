@@ -33,9 +33,11 @@ export const functionSearchSql = {
  * coverage counts (which read every contract on the chain). A common selector (balanceOf, transfer) matches tens of
  * thousands of deployments, and every page of its results would match them all again. Collection adds contracts
  * every few minutes, so a search can miss those added within the last ttlMs. At most maxRows matches in maxEntries
- * lists are kept, the least recently used going first; a chain's matches longer than maxRows are not kept.
+ * lists are kept (a kept match is about 235 bytes), the least recently used going first, but never a list the same
+ * search has used: a search whose chains together pass maxRows keeps its first chains rather than evicting them for
+ * its last ones and matching everything again on every page. A chain's matches longer than maxRows are not kept.
  */
-const settings = { ttlMs: 5 * 60_000, maxRows: 100_000, maxEntries: 500 };
+const settings = { ttlMs: 5 * 60_000, maxRows: 200_000, maxEntries: 500 };
 type Kept<T> = { at: number; value: T };
 type ChainCoverage = { chainId: number; unanalyzed: number; unchecked: number; stale: number };
 const matchCache = new Map<string, Kept<FunctionSearchRow[]>>();
@@ -51,16 +53,24 @@ function forget(key: string): void {
   keptRows -= old.value.length;
 }
 
-function keepMatches(key: string, rows: FunctionSearchRow[]): void {
+/** Keep rows under key if they fit, evicting least recently used lists first but none of inUse (this search's). */
+function keepMatches(key: string, rows: FunctionSearchRow[], inUse: ReadonlySet<string>): void {
   forget(key);
   for (const [k, v] of matchCache) if (!fresh(v)) forget(k);
   if (settings.ttlMs <= 0 || rows.length > settings.maxRows) return;
+  let pinnedRows = 0;
+  let pinned = 0;
+  for (const k of inUse) {
+    const v = matchCache.get(k);
+    if (v) { pinnedRows += v.value.length; pinned++; }
+  }
+  if (pinnedRows + rows.length > settings.maxRows || pinned + 1 > settings.maxEntries) return;
+  for (const k of matchCache.keys()) {
+    if (keptRows + rows.length <= settings.maxRows && matchCache.size < settings.maxEntries) break;
+    if (!inUse.has(k)) forget(k);
+  }
   matchCache.set(key, { at: performance.now(), value: rows });
   keptRows += rows.length;
-  for (const k of matchCache.keys()) {
-    if (keptRows <= settings.maxRows && matchCache.size <= settings.maxEntries) break;
-    forget(k);
-  }
 }
 
 /** Forget kept matches and coverage counts (tests; after a large ingest). */
@@ -228,9 +238,13 @@ function chainMatches(chainId: number, codeHashes: string[]): FunctionSearchRow[
   return [...matches.values()].sort((a, b) => a.address < b.address ? -1 : a.address > b.address ? 1 : 0);
 }
 
-/** chainMatches from what is kept, else matched now (codeHashes is read only then) and kept. */
-function keptMatches(selector: number, chainId: number, codeHashes: () => string[]): FunctionSearchRow[] {
+/**
+ * chainMatches from what is kept, else matched now (codeHashes is read only then) and kept. used collects the keys
+ * of one search, which keeping its later chains must not evict.
+ */
+function keptMatches(selector: number, chainId: number, codeHashes: () => string[], used: Set<string>): FunctionSearchRow[] {
   const key = `${selector}|${chainId}`;
+  used.add(key);
   const hit = matchCache.get(key);
   if (fresh(hit)) {
     matchCache.delete(key);
@@ -238,7 +252,7 @@ function keptMatches(selector: number, chainId: number, codeHashes: () => string
     return hit.value;
   }
   const rows = chainMatches(chainId, codeHashes());
-  keepMatches(key, rows);
+  keepMatches(key, rows, used);
   return rows;
 }
 
@@ -299,8 +313,9 @@ export function functionSearch(query: string, opts: { chainId?: number; page?: n
   const byChain: { chainId: number; count: number }[] = [];
   let total = 0;
   const offset = (page - 1) * FUNCTION_SEARCH_PAGE_SIZE;
+  const used = new Set<string>();
   for (const chainId of chains) {
-    const matches = keptMatches(selector, chainId, codeHashes);
+    const matches = keptMatches(selector, chainId, codeHashes, used);
     const count = matches.length;
     if (count) byChain.push({ chainId, count });
     // Only the requested 50 response rows, as copies: the kept list answers later requests too. No value reads or

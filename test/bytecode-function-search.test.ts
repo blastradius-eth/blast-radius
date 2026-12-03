@@ -19,6 +19,11 @@ const env = prepareEnv({
   env: { BLAST_BYTECODE_CATCH_UP: 'off' },
 });
 const { d, db } = await bootTest(env);
+// Every statement prepared from here on (stmt() prepares on this connection), so the plan test can check the lookups
+// the code really runs, not only the SQL builders it exports.
+const preparedSql = new Set<string>();
+const prepare = d.prepare.bind(d);
+Object.assign(d, { prepare: (...args: Parameters<typeof prepare>) => { preparedSql.add(args[0]); return prepare(...args); } });
 const { analyzeHex } = await import('../src/features/bytecode/analyze.ts');
 const { storeAnalysis } = await import('../src/features/bytecode/store.ts');
 const { filterIndexedDeployments } = await import('../src/features/bytecode/function-search.ts');
@@ -312,7 +317,7 @@ test('each lookup names its index: the live server\'s sampled statistics cannot 
   const { functionSearchSql, clearFunctionSearchCache } = await import('../src/features/bytecode/function-search.ts');
   const { addressesWithCodeSql } = await import('../src/features/bytecode/store.ts');
   const { mismatchRowsSql } = await import('../src/features/bytecode/conditions.ts');
-  const { linkedToSql } = await import('../src/features/bytecode/report.ts');
+  const { linkedToSql, selectorReport } = await import('../src/features/bytecode/report.ts');
   const hashes = Array.from({ length: 400 }, (_, i) => i.toString(16).padStart(64, '0'));
   const accounts = Array.from({ length: 400 }, (_, i) => address(i + 1));
   const plan = (sql: string, params: unknown[]) =>
@@ -347,13 +352,27 @@ test('each lookup names its index: the live server\'s sampled statistics cannot 
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.equal(result.body.total, expected.length, 'the same answer with those statistics in place');
     assert.deepEqual(rowsOnly(result.body.rows), expected.slice(0, 50));
+    // The lookups the search and the selector report prepared (here and in the tests above), with their IN lists at
+    // full chunk size: a call site that goes back to unhinted SQL fails here even if its builder is still exported.
+    // Each must have been prepared on this connection: one moved to another connection would not be checked at all.
+    selectorReport(parseInt(selector(action).slice(2), 16));
+    const lookups = [...preparedSql].filter((sql) => /\bIN \(\?/.test(sql) && /\b(contracts|bytecode_addresses)\b/.test(sql) && !/^\s*EXPLAIN/i.test(sql));
+    const shape = (sql: string) => sql.replace(/IN \((?:\?,)*\?\)/g, 'IN (?)');
+    const shapes = new Set(lookups.map(shape));
+    for (const build of [functionSearchSql.checkedByCode, functionSearchSql.linkedTo, addressesWithCodeSql, linkedToSql, mismatchRowsSql])
+      assert.ok(shapes.has(shape(build(1))), `the code prepares its builder's SQL on this connection: ${build(1).replace(/\s+/g, ' ').slice(0, 80)}`);
+    assert.ok(lookups.some((sql) => /FROM contracts c LEFT JOIN bytecode_addresses a\b/.test(sql)), 'the code prepares rowsByAddress on this connection');
+    // A chain-only constraint anywhere in a plan, including on a LEFT JOIN's right-hand table ('... LEFT-JOIN').
+    const scans = lookups.map((sql) => [sql.replace(/\s+/g, ' ').slice(0, 140), plan(sql.replace(/IN \((?:\?,)*\?\)/g, `IN (${hashes.map(() => '?').join(',')})`), [])])
+      .filter(([, p]) => /USING (COVERING )?(INDEX \w+|PRIMARY KEY) \(chain_id=\?\)|\bSCAN (contracts|bytecode_addresses|[a-z])\b/.test(p));
+    assert.deepEqual(scans, [], 'no lookup reads a whole chain once per chunk');
   } finally {
     d.exec('DELETE FROM sqlite_stat1; ANALYZE sqlite_schema');
     clearFunctionSearchCache();
   }
 });
 
-test('a search keeps each chain\'s matches and coverage for ttlMs, within its row and list limits', async () => {
+test('a search keeps each chain\'s matches and coverage for ttlMs, within its row and list limits, never evicting its own', async () => {
   const { clearFunctionSearchCache, configureFunctionSearch } = await import('../src/features/bytecode/function-search.ts');
   const added: [number, number][] = [];
   const add = (chainId: number, n: number, codeHash = mainHash) => {
@@ -404,19 +423,82 @@ test('a search keeps each chain\'s matches and coverage for ttlMs, within its ro
     assert.equal(await total(42161), base(42161));
     assert.equal(await total(10), base(10), 'chain 10 went out when chain 42161 came in');
 
-    // After ttlMs a list is matched again.
-    configureFunctionSearch({ ttlMs: 1000, maxEntries: 500 });
+    // ttlMs after they were matched, not after their last use, a list and the coverage counts are matched again: a
+    // selector searched every few minutes still shows new deployments.
+    configureFunctionSearch({ ttlMs: 3000, maxEntries: 500 });
     assert.equal(await total(1), base(1) + 1);
+    const unanalyzed = async () => (await search(137)).coverage.byChain[0].unanalyzed as number;
+    const before = await unanalyzed();
     remove(1, 3003);
+    add(137, 3005, unknownHash);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     assert.equal(await total(1), base(1) + 1, 'kept');
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    assert.equal(await unanalyzed(), before, 'coverage kept');
+    await new Promise((resolve) => setTimeout(resolve, 2300)); // past ttlMs since they were matched, not since this use
     assert.equal(await total(1), base(1), 'expired');
+    assert.equal(await unanalyzed(), before + 1, 'coverage counted again');
 
     // ttlMs 0 keeps nothing.
     configureFunctionSearch({ ttlMs: 0 });
     assert.equal(await total(137), base(137) + 1);
     remove(137, 3001);
     assert.equal(await total(137), base(137));
+
+    // Past maxRows the least recently used list goes first.
+    configureFunctionSearch({ ttlMs: defaults.ttlMs, maxRows: 2100 }); // room for two lists of 1,001 rows, not three
+    await total(10);
+    await total(42161);
+    await total(10);
+    add(10, 3006);
+    add(42161, 3007);
+    await total(8453);
+    assert.equal(await total(10), base(10), 'chain 10, used last, stayed');
+    assert.equal(await total(42161), base(42161) + 1, 'chain 42161 went when chain 8453 came in');
+    remove(10, 3006);
+    remove(42161, 3007);
+
+    // Many evictions later the row count is still right: the two lists used last are both kept.
+    configureFunctionSearch({ maxRows: 2100 });
+    for (let i = 0; i < 3; i++) for (const chainId of chainIds) await total(chainId);
+    add(8453, 3008);
+    add(42161, 3009);
+    assert.deepEqual([await total(8453), await total(42161)], [base(8453), base(42161)], 'both kept');
+    remove(8453, 3008);
+    remove(42161, 3009);
+
+    // A search whose chains together pass maxRows keeps its first chains instead of evicting them for its last ones,
+    // which would match every chain again on every page. Nor does it evict another search's list for a chain it then
+    // cannot keep.
+    configureFunctionSearch({ maxRows: 2100 }); // one row, then chains 1 (1,005 matches) and 10 (1,001), then no room
+    const solo = selector('fixtureSolo()');
+    const soloHash = saveCode(`0x60003560e01c8063${solo.slice(2)}1461001257005b00`);
+    const soloTotal = async () => {
+      const result = await request('fixtureSolo()', { chainId: '137' });
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      return result.body.total as number;
+    };
+    add(137, 3012, soloHash);
+    assert.equal(await soloTotal(), 1);
+    const counts = async (page = 1) => {
+      const result = await request(action, { page: String(page) });
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      return (result.body.byChain as { count: number }[]).map((c) => c.count);
+    };
+    assert.deepEqual(await counts(), chainIds.map(base));
+    add(1, 3010);
+    add(42161, 3011);
+    add(137, 3013, soloHash);
+    const firstKept = [base(1), base(10), base(137), base(8453), base(42161) + 1];
+    assert.deepEqual(await counts(2), firstKept, 'chains 1 and 10 kept, the rest matched again');
+    assert.deepEqual(await counts(3), firstKept, 'and still kept on the page after');
+    assert.equal(await soloTotal(), 1, 'the other selector\'s list was not evicted');
+
+    // Nor more lists than maxEntries: with room for two, a search keeps its first two chains and nothing else.
+    configureFunctionSearch({ maxRows: 100_000, maxEntries: 2 });
+    assert.deepEqual(await counts(), [base(1) + 1, base(10), base(137), base(8453), base(42161) + 1]);
+    add(1, 3014);
+    add(137, 3015);
+    assert.deepEqual(await counts(2), [base(1) + 1, base(10), base(137) + 1, base(8453), base(42161) + 1], 'chains 1 and 10 kept, 137 matched again');
   } finally {
     for (const [chainId, n] of added) remove(chainId, n);
     configureFunctionSearch(defaults);
