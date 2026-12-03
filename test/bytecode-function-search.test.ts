@@ -307,3 +307,119 @@ test('inventory filtering preserves direct and one-hop interface matches within 
   assert.deepEqual([...filterIndexedDeployments(10, [address(1), address(2001)], selector(action))], [address(1)]);
   assert.deepEqual([...filterIndexedDeployments(1, [address(1)], 'invalid')], []);
 });
+
+test('each lookup names its index: the live server\'s sampled statistics cannot turn a search into chain scans', async () => {
+  const { functionSearchSql, clearFunctionSearchCache } = await import('../src/features/bytecode/function-search.ts');
+  const { addressesWithCodeSql } = await import('../src/features/bytecode/store.ts');
+  const { mismatchRowsSql } = await import('../src/features/bytecode/conditions.ts');
+  const { linkedToSql } = await import('../src/features/bytecode/report.ts');
+  const hashes = Array.from({ length: 400 }, (_, i) => i.toString(16).padStart(64, '0'));
+  const accounts = Array.from({ length: 400 }, (_, i) => address(i + 1));
+  const plan = (sql: string, params: unknown[]) =>
+    (d.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as string[])) as { detail: string }[]).map((r) => r.detail).join(' | ');
+  // The live server's sqlite_stat1 (2026-12-02; PRAGMA optimize with analysis_limit 1000 samples each index's first
+  // rows): a chain looks like 1,001 contracts, and one code hash or implementation like the whole chain.
+  d.exec('ANALYZE');
+  d.exec(`DELETE FROM sqlite_stat1 WHERE tbl IN ('contracts', 'bytecode_addresses');
+    INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES ('contracts', 'contracts', '231248 1001 1'),
+      ('contracts', 'contracts_code', '231248 1001 1001'), ('contracts', 'contracts_impl', '231248 1001 1001'),
+      ('contracts', 'contracts_status', '231248 1001 1001 501'), ('bytecode_addresses', 'bytecode_addresses', '36350 1001 1'),
+      ('bytecode_addresses', 'bytecode_addresses_code', '36350 4'), ('bytecode_addresses', 'bytecode_addresses_status', '36350 1001 667');
+    ANALYZE sqlite_schema`);
+  try {
+    assert.match(plan(functionSearchSql.checkedByCode(400).replace(' INDEXED BY bytecode_addresses_code', ''), [1, ...hashes]),
+      /USING PRIMARY KEY \(chain_id=\?\)/, 'without its hint the lookup reads every row of the chain, once per chunk');
+    const cases: [string, string, unknown[], RegExp][] = [
+      ['function search: checked code', functionSearchSql.checkedByCode(400), [1, ...hashes],
+        /^SEARCH bytecode_addresses USING INDEX bytecode_addresses_code \(code_hash=\?( AND chain_id=\?)?\)$/],
+      ['function search: linked clones and proxies', functionSearchSql.linkedTo(400), [1, ...accounts],
+        /^SEARCH contracts USING (COVERING )?INDEX contracts_impl \(chain_id=\? AND implementation=\?\)$/],
+      ['contracts by indexed code', addressesWithCodeSql(400), [1, ...hashes],
+        /^SEARCH contracts USING (COVERING )?INDEX contracts_code \(chain_id=\? AND code_hash=\?\)$/],
+      ['selector report: linked clones and proxies', linkedToSql(400), [1, ...accounts],
+        /^SEARCH contracts USING INDEX contracts_impl \(chain_id=\? AND implementation=\?\)$/],
+      ['code that changed since indexing', mismatchRowsSql(400), [1, ...hashes],
+        /^SEARCH a USING INDEX bytecode_addresses_status \(chain_id=\? AND status=\?\) \| SEARCH c USING PRIMARY KEY \(chain_id=\? AND address=\?\)$/],
+    ];
+    for (const [label, sql, params, want] of cases) assert.match(plan(sql, params), want, label);
+    clearFunctionSearchCache();
+    const result = await request(action);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.total, expected.length, 'the same answer with those statistics in place');
+    assert.deepEqual(rowsOnly(result.body.rows), expected.slice(0, 50));
+  } finally {
+    d.exec('DELETE FROM sqlite_stat1; ANALYZE sqlite_schema');
+    clearFunctionSearchCache();
+  }
+});
+
+test('a search keeps each chain\'s matches and coverage for ttlMs, within its row and list limits', async () => {
+  const { clearFunctionSearchCache, configureFunctionSearch } = await import('../src/features/bytecode/function-search.ts');
+  const added: [number, number][] = [];
+  const add = (chainId: number, n: number, codeHash = mainHash) => {
+    insertContract.run(chainId, address(n), 'fetched', 0, `Late ${chainId}/${n}`, codeHash, null, null);
+    if (codeHash !== unknownHash) insertChecked.run(chainId, address(n), codeHash, codeHash);
+    added.push([chainId, n]);
+  };
+  const remove = (chainId: number, n: number) => {
+    d.prepare('DELETE FROM contracts WHERE chain_id = ? AND address = ?').run(chainId, address(n));
+    d.prepare('DELETE FROM bytecode_addresses WHERE chain_id = ? AND address = ?').run(chainId, address(n));
+  };
+  const search = async (chainId: number, page = 1) => {
+    const result = await request(action, { chainId: String(chainId), page: String(page) });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.body;
+  };
+  const total = async (chainId: number, page = 1) => (await search(chainId, page)).total as number;
+  const base = (chainId: number) => expected.filter((row) => row.chainId === chainId).length;
+  clearFunctionSearchCache();
+  const defaults = configureFunctionSearch({});
+  try {
+    // Within ttlMs every page of a search is answered from what was kept: matches and coverage alike.
+    assert.equal((await search(137)).coverage.complete, true);
+    add(137, 3001);
+    add(137, 3002, unknownHash);
+    assert.equal(await total(137), base(137));
+    assert.equal(await total(137, 3), base(137));
+    assert.equal((await search(137)).coverage.complete, true);
+    clearFunctionSearchCache();
+    const fresh = await search(137);
+    assert.equal(fresh.total, base(137) + 1, 'cleared: the new deployment is found');
+    assert.deepEqual([fresh.coverage.complete, fresh.coverage.byChain[0].unanalyzed], [false, 1], 'and the unanalyzed one counted');
+    assert.equal(fresh.rows.length, 50);
+
+    // A chain's matches longer than maxRows are not kept; shorter ones are.
+    configureFunctionSearch({ maxRows: 1004 });
+    assert.equal(await total(1), base(1));
+    assert.equal(await total(10), base(10));
+    add(1, 3003);
+    add(10, 3004);
+    assert.equal(await total(1), base(1) + 1, '1,005 matches: matched again');
+    assert.equal(await total(10), base(10), '1,001 matches: kept');
+
+    // Past maxEntries the least recently used list goes first.
+    configureFunctionSearch({ maxRows: 100_000, maxEntries: 1 });
+    assert.equal(await total(10), base(10) + 1);
+    remove(10, 3004);
+    assert.equal(await total(42161), base(42161));
+    assert.equal(await total(10), base(10), 'chain 10 went out when chain 42161 came in');
+
+    // After ttlMs a list is matched again.
+    configureFunctionSearch({ ttlMs: 1000, maxEntries: 500 });
+    assert.equal(await total(1), base(1) + 1);
+    remove(1, 3003);
+    assert.equal(await total(1), base(1) + 1, 'kept');
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    assert.equal(await total(1), base(1), 'expired');
+
+    // ttlMs 0 keeps nothing.
+    configureFunctionSearch({ ttlMs: 0 });
+    assert.equal(await total(137), base(137) + 1);
+    remove(137, 3001);
+    assert.equal(await total(137), base(137));
+  } finally {
+    for (const [chainId, n] of added) remove(chainId, n);
+    configureFunctionSearch(defaults);
+  }
+  assert.equal(remoteCalls, 0);
+});

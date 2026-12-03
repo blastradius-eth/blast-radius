@@ -1,6 +1,7 @@
 /**
  * Public ABI interface discovery within the existing local analyzed index. No RPC, valuation, decompilation,
- * signature lookup, incident evidence or similarity analysis is performed by this read model.
+ * signature lookup, incident evidence or similarity analysis is performed by this read model. Each chain's matches
+ * for a selector and each chain's coverage counts are kept in memory for a few minutes (settings below).
  */
 import { CHAINS, isChainId } from '../../chains.ts';
 import { httpError } from '../../core/registry.ts';
@@ -13,6 +14,71 @@ import { ANALYZER_VERSION } from './analyze.ts';
 export const FUNCTION_SEARCH_PAGE_SIZE = 50;
 const NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const CHUNK = 400;
+const marks = (n: number) => Array(n).fill('?').join(',');
+
+/**
+ * The lookups by code hash and by implementation name their index, as the query engine's expansion does
+ * (src/query/engine.ts): the sampled statistics PRAGMA optimize keeps (analysis_limit) make one code hash or
+ * implementation look as common as a whole chain, and the planner then reads every row of the chain once per chunk.
+ * On the live index that took seconds for one common selector.
+ */
+export const functionSearchSql = {
+  checkedByCode: (n: number) => `SELECT address FROM bytecode_addresses INDEXED BY bytecode_addresses_code
+    WHERE chain_id = ? AND code_hash IN (${marks(n)}) AND status IN ('ok', 'mismatch')`,
+  linkedTo: (n: number) => `SELECT address FROM contracts INDEXED BY contracts_impl WHERE chain_id = ? AND implementation IN (${marks(n)})`,
+};
+
+/**
+ * What a search keeps for ttlMs: each chain's matches for a selector, already in response order, and each chain's
+ * coverage counts (which read every contract on the chain). A common selector (balanceOf, transfer) matches tens of
+ * thousands of deployments, and every page of its results would match them all again. Collection adds contracts
+ * every few minutes, so a search can miss those added within the last ttlMs. At most maxRows matches in maxEntries
+ * lists are kept, the least recently used going first; a chain's matches longer than maxRows are not kept.
+ */
+const settings = { ttlMs: 5 * 60_000, maxRows: 100_000, maxEntries: 500 };
+type Kept<T> = { at: number; value: T };
+type ChainCoverage = { chainId: number; unanalyzed: number; unchecked: number; stale: number };
+const matchCache = new Map<string, Kept<FunctionSearchRow[]>>();
+let keptRows = 0;
+const coverageCache = new Map<number, Kept<ChainCoverage>>();
+// performance.now(): a wall-clock step back must not keep a list past its time
+const fresh = <T>(k: Kept<T> | undefined): k is Kept<T> => !!k && performance.now() - k.at < settings.ttlMs;
+
+function forget(key: string): void {
+  const old = matchCache.get(key);
+  if (!old) return;
+  matchCache.delete(key);
+  keptRows -= old.value.length;
+}
+
+function keepMatches(key: string, rows: FunctionSearchRow[]): void {
+  forget(key);
+  for (const [k, v] of matchCache) if (!fresh(v)) forget(k);
+  if (settings.ttlMs <= 0 || rows.length > settings.maxRows) return;
+  matchCache.set(key, { at: performance.now(), value: rows });
+  keptRows += rows.length;
+  for (const k of matchCache.keys()) {
+    if (keptRows <= settings.maxRows && matchCache.size <= settings.maxEntries) break;
+    forget(k);
+  }
+}
+
+/** Forget kept matches and coverage counts (tests; after a large ingest). */
+export function clearFunctionSearchCache(): void {
+  matchCache.clear();
+  keptRows = 0;
+  coverageCache.clear();
+}
+
+/** Change how long and how much a search keeps (tests; an operator). Clears what is kept; returns the previous settings. */
+export function configureFunctionSearch(o: { ttlMs?: number; maxRows?: number; maxEntries?: number }): { ttlMs: number; maxRows: number; maxEntries: number } {
+  const previous = { ...settings };
+  if (o.ttlMs !== undefined && Number.isFinite(o.ttlMs) && o.ttlMs >= 0) settings.ttlMs = o.ttlMs;
+  if (o.maxRows !== undefined && Number.isSafeInteger(o.maxRows) && o.maxRows >= 0) settings.maxRows = o.maxRows;
+  if (o.maxEntries !== undefined && Number.isSafeInteger(o.maxEntries) && o.maxEntries >= 1) settings.maxEntries = o.maxEntries;
+  clearFunctionSearchCache();
+  return previous;
+}
 
 export type FunctionSearchRow = {
   chainId: number;
@@ -55,9 +121,7 @@ function rowsForHashes(chainId: number, hashes: string[]): IndexedRow[] {
   const addresses = new Set(addressesWithCode(chainId, hashes).map((r) => r.address));
   for (let i = 0; i < hashes.length; i += CHUNK) {
     const part = hashes.slice(i, i + CHUNK);
-    for (const r of stmt(`SELECT address FROM bytecode_addresses
-      WHERE chain_id = ? AND code_hash IN (${part.map(() => '?').join(',')}) AND status IN ('ok', 'mismatch')`)
-      .all(chainId, ...part) as { address: string }[]) addresses.add(r.address);
+    for (const r of stmt(functionSearchSql.checkedByCode(part.length)).all(chainId, ...part) as { address: string }[]) addresses.add(r.address);
   }
   return rowsByAddress(chainId, addresses).filter((r) => r.effective_hash !== null && wanted.has(r.effective_hash));
 }
@@ -75,9 +139,8 @@ function proxyEdges(chainId: number, targets: string[]): Map<string, IndexedRow[
   const shells = new Set<string>();
   for (let i = 0; i < targets.length; i += CHUNK) {
     const part = targets.slice(i, i + CHUNK);
-    const marks = part.map(() => '?').join(',');
-    linked.push(...stmt(`SELECT address FROM contracts WHERE chain_id = ? AND implementation IN (${marks})`).all(chainId, ...part) as { address: string }[]);
-    for (const row of stmt(`SELECT code_hash FROM bytecode_code WHERE proxy_target IN (${marks}) AND proxy IN ('eip1167', 'forwarder')`).all(...part) as { code_hash: string }[]) shells.add(row.code_hash);
+    linked.push(...stmt(functionSearchSql.linkedTo(part.length)).all(chainId, ...part) as { address: string }[]);
+    for (const row of stmt(`SELECT code_hash FROM bytecode_code WHERE proxy_target IN (${marks(part.length)}) AND proxy IN ('eip1167', 'forwarder')`).all(...part) as { code_hash: string }[]) shells.add(row.code_hash);
   }
   const candidates = new Map<string, IndexedRow>();
   for (const row of rowsByAddress(chainId, linked.map((r) => r.address))) candidates.set(row.address, row);
@@ -99,7 +162,7 @@ function proxyEdges(chainId: number, targets: string[]): Map<string, IndexedRow[
 }
 
 /** Count effective indexed code even when a successful address check exists but its analysis is still missing. */
-function searchCoverage(chainId: number) {
+function searchCoverage(chainId: number): ChainCoverage {
   const row = stmt(`SELECT
     COALESCE(SUM(${effectiveHash} IS NOT NULL AND b.id IS NULL), 0) AS unanalyzed,
     COALESCE(SUM(${effectiveHash} IS NULL AND COALESCE(a.status, '') != 'nocode' AND c.status NOT IN ('queued', 'fetching')), 0) AS unchecked,
@@ -135,6 +198,48 @@ export function filterIndexedDeployments(chainId: number, addresses: readonly st
     const target = targetOf(row);
     return direct(row) || (target && direct(links.get(target)));
   }).map((row) => row.address));
+}
+
+function keptCoverage(chainId: number): ChainCoverage {
+  const hit = coverageCache.get(chainId);
+  if (fresh(hit)) return hit.value;
+  const value = searchCoverage(chainId);
+  if (settings.ttlMs > 0) coverageCache.set(chainId, { at: performance.now(), value });
+  return value;
+}
+
+/** One chain's deployments that run code with the selector, each once, ordered by address. */
+function chainMatches(chainId: number, codeHashes: string[]): FunctionSearchRow[] {
+  const matches = new Map<string, FunctionSearchRow>();
+  for (const row of rowsForHashes(chainId, codeHashes)) matches.set(row.address, { chainId, address: row.address, name: row.name, match: 'direct', implementation: isMinimal(row) ? row.code_target : row.implementation });
+  if (matches.size) {
+    const edges = proxyEdges(chainId, [...matches.keys()]);
+    const queue = [...matches.keys()];
+    for (let i = 0; i < queue.length; i++) {
+      const target = queue[i];
+      for (const row of edges.get(target) ?? []) {
+        if (matches.has(row.address)) continue;
+        const implementation = isMinimal(row) ? row.code_target : row.implementation;
+        matches.set(row.address, { chainId, address: row.address, name: row.name ?? matches.get(target)?.name ?? null,
+          match: isMinimal(row) || row.proxy_kind === 'eip1167' ? 'clone' : 'proxy', implementation });
+      }
+    }
+  }
+  return [...matches.values()].sort((a, b) => a.address < b.address ? -1 : a.address > b.address ? 1 : 0);
+}
+
+/** chainMatches from what is kept, else matched now (codeHashes is read only then) and kept. */
+function keptMatches(selector: number, chainId: number, codeHashes: () => string[]): FunctionSearchRow[] {
+  const key = `${selector}|${chainId}`;
+  const hit = matchCache.get(key);
+  if (fresh(hit)) {
+    matchCache.delete(key);
+    matchCache.set(key, hit);
+    return hit.value;
+  }
+  const rows = chainMatches(chainId, codeHashes());
+  keepMatches(key, rows);
+  return rows;
 }
 
 function namesFromCache(selector?: number, name?: string): { selector: number; signature: string }[] {
@@ -186,41 +291,27 @@ export function functionSearch(query: string, opts: { chainId?: number; page?: n
       : 'Enter one function name, ABI signature or 4-byte selector.');
   }
   const known = knownNames(selector);
-  const codeHashes = (stmt("SELECT b.code_hash FROM bytecode_selectors s JOIN bytecode_code b ON b.id = s.code_id WHERE s.selector = ? AND (b.proxy IS NULL OR b.proxy != 'blueprint')")
-    .all(selector) as { code_hash: string }[]).map((r) => r.code_hash);
+  let hashes: string[] | undefined;
+  const codeHashes = () => (hashes ??= (stmt("SELECT b.code_hash FROM bytecode_selectors s JOIN bytecode_code b ON b.id = s.code_id WHERE s.selector = ? AND (b.proxy IS NULL OR b.proxy != 'blueprint')")
+    .all(selector) as { code_hash: string }[]).map((r) => r.code_hash));
   const chains = opts.chainId === undefined ? CHAINS.map((c) => c.id).sort((a, b) => a - b) : [opts.chainId];
   const rows: FunctionSearchRow[] = [];
   const byChain: { chainId: number; count: number }[] = [];
   let total = 0;
   const offset = (page - 1) * FUNCTION_SEARCH_PAGE_SIZE;
   for (const chainId of chains) {
-    const direct = rowsForHashes(chainId, codeHashes);
-    const matches = new Map<string, FunctionSearchRow>();
-    for (const row of direct) matches.set(row.address, { chainId, address: row.address, name: row.name, match: 'direct', implementation: isMinimal(row) ? row.code_target : row.implementation });
-    if (matches.size) {
-      const edges = proxyEdges(chainId, [...matches.keys()]);
-      const queue = [...matches.keys()];
-      for (let i = 0; i < queue.length; i++) {
-        const target = queue[i];
-        for (const row of edges.get(target) ?? []) {
-          if (matches.has(row.address)) continue;
-          const implementation = isMinimal(row) ? row.code_target : row.implementation;
-          matches.set(row.address, { chainId, address: row.address, name: row.name ?? matches.get(target)?.name ?? null,
-            match: isMinimal(row) || row.proxy_kind === 'eip1167' ? 'clone' : 'proxy', implementation });
-        }
-      }
-    }
-    const count = matches.size;
+    const matches = keptMatches(selector, chainId, codeHashes);
+    const count = matches.length;
     if (count) byChain.push({ chainId, count });
-    // Keep only this chain's map and the requested 50 response rows. No value reads or risk ordering are involved.
+    // Only the requested 50 response rows, as copies: the kept list answers later requests too. No value reads or
+    // risk ordering are involved.
     if (count && total + count > offset && rows.length < FUNCTION_SEARCH_PAGE_SIZE) {
-      const ordered = [...matches.values()].sort((a, b) => a.address < b.address ? -1 : a.address > b.address ? 1 : 0);
       const start = Math.max(0, offset - total);
-      rows.push(...ordered.slice(start, start + FUNCTION_SEARCH_PAGE_SIZE - rows.length));
+      for (const row of matches.slice(start, start + FUNCTION_SEARCH_PAGE_SIZE - rows.length)) rows.push({ ...row });
     }
     total += count;
   }
-  const coverageByChain = chains.map(searchCoverage);
+  const coverageByChain = chains.map((chainId) => ({ ...keptCoverage(chainId) }));
   const coverage = { complete: coverageByChain.every((c) => c.unanalyzed === 0 && c.unchecked === 0 && c.stale === 0),
     unanalyzed: coverageByChain.reduce((n, c) => n + c.unanalyzed, 0), unchecked: coverageByChain.reduce((n, c) => n + c.unchecked, 0),
     stale: coverageByChain.reduce((n, c) => n + c.stale, 0), byChain: coverageByChain };

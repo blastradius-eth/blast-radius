@@ -501,12 +501,19 @@ export type Compiler = { compiler: 'solc' | 'vyper'; version: string | null; sou
  * covering index contracts_code(chain_id, code_hash): asked for other columns too, its planner (without ANALYZE
  * statistics) prefers a scan of the primary key's chain_id prefix, which visits every contract of the chain.
  */
+/**
+ * INDEXED BY, as the query engine's expansion (src/query/engine.ts): the sampled statistics PRAGMA optimize keeps can
+ * make one code hash look as common as the whole chain, and the planner would then read every row of the chain.
+ */
+export const addressesWithCodeSql = (n: number) =>
+  `SELECT address, code_hash FROM contracts INDEXED BY contracts_code WHERE chain_id = ? AND code_hash IN (${Array(n).fill('?').join(',')})`;
+
 export function addressesWithCode(chainId: number, hashes: string[]): { address: string; code_hash: string }[] {
   const out: { address: string; code_hash: string }[] = [];
   const list = [...new Set(hashes)];
   for (let i = 0; i < list.length; i += 500) {
     const part = list.slice(i, i + 500);
-    out.push(...(stmt(`SELECT address, code_hash FROM contracts WHERE chain_id = ? AND code_hash IN (${part.map(() => '?').join(',')})`).all(chainId, ...part) as { address: string; code_hash: string }[]));
+    out.push(...(stmt(addressesWithCodeSql(part.length)).all(chainId, ...part) as { address: string; code_hash: string }[]));
   }
   return out;
 }

@@ -255,6 +255,14 @@ export type SelectorHit = {
 };
 
 /**
+ * The selector report's one-level expansion to linked clones and proxies. INDEXED BY, as the query engine's own
+ * (src/query/engine.ts): with the sampled statistics PRAGMA optimize keeps, the planner would read every row of the
+ * chain once per chunk.
+ */
+export const linkedToSql = (n: number) =>
+  `SELECT ${CANDIDATE_COLUMNS} FROM contracts INDEXED BY contracts_impl WHERE chain_id = ? AND implementation IN (${Array(n).fill('?').join(',')})`;
+
+/**
  * Every indexed deployment running code with a selector, the way a query with { selectors: [sel] } finds them:
  * contracts whose own code has it (by indexed code hash, or the code the backfill found), minimal proxies of those the
  * index never linked, and the clones and proxies the index links to any of them (contracts.implementation), which is
@@ -277,7 +285,7 @@ export function selectorReport(selector: number, opts: { chainId?: number; limit
     // clones and proxies linked to a match, one level, as the engine expands query results
     const matched = [...all.values()];
     for (const part of chunk(matched.map((m) => m.row.address), 400))
-      for (const r of stmt(`SELECT ${CANDIDATE_COLUMNS} FROM contracts WHERE chain_id = ? AND implementation IN (${part.map(() => '?').join(',')})`).all(c, ...part) as CandidateRow[]) {
+      for (const r of stmt(linkedToSql(part.length)).all(c, ...part) as CandidateRow[]) {
         if (all.has(r.address)) continue;
         all.set(r.address, { row: r, match: r.proxy_kind === 'eip1167' ? 'clone' : 'proxy', codeHash: all.get(r.implementation!)?.codeHash ?? r.code_hash ?? '' });
       }

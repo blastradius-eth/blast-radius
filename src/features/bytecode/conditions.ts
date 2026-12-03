@@ -78,6 +78,19 @@ function coverageNote(ctx: ConditionCtx) {
 }
 
 /**
+ * Contracts on a chain whose code the backfill found to differ from the index, among n codes: the chain's few
+ * 'mismatch' rows are read first, and each one's contract by its key. INDEXED BY and CROSS JOIN fix that plan: with
+ * the sampled statistics PRAGMA optimize keeps, the planner would otherwise walk every contract of the chain (through
+ * contracts_code) once per chunk of codes.
+ */
+export const mismatchRowsSql = (n: number) =>
+  `SELECT ${CANDIDATE_COLUMNS.split(', ')
+    .map((c) => `c.${c}`)
+    .join(', ')}, a.code_hash AS seen_hash FROM bytecode_addresses a INDEXED BY bytecode_addresses_status
+     CROSS JOIN contracts c ON c.chain_id = a.chain_id AND c.address = a.address
+     WHERE a.chain_id = ? AND a.status = 'mismatch' AND a.code_hash IN (${Array(n).fill('?').join(',')})`;
+
+/**
  * Indexed contracts on a chain running any of these codes: by their indexed code hash, plus contracts whose code
  * the backfill found to differ from the index (status 'mismatch', e.g. indexed without code after a failed fetch).
  * A row's code_hash is set to the code that matched.
@@ -85,18 +98,11 @@ function coverageNote(ctx: ConditionCtx) {
 export function rowsForCodes(chainId: number, hashes: Iterable<string>): CandidateRow[] {
   const list = [...new Set(hashes)];
   const out = new Map<string, CandidateRow>();
-  const cols = CANDIDATE_COLUMNS.split(', ')
-    .map((c) => `c.${c}`)
-    .join(', ');
   for (let i = 0; i < list.length; i += 500) {
     const part = list.slice(i, i + 500);
-    const marks = part.map(() => '?').join(',');
     const addrs = addressesWithCode(chainId, part).map((r) => r.address);
     for (const r of contractsByAddress<CandidateRow>(chainId, addrs, CANDIDATE_COLUMNS)) out.set(r.address, r);
-    for (const r of stmt(
-      `SELECT ${cols}, a.code_hash AS seen_hash FROM bytecode_addresses a JOIN contracts c ON c.chain_id = a.chain_id AND c.address = a.address
-       WHERE a.chain_id = ? AND a.status = 'mismatch' AND a.code_hash IN (${marks})`,
-    ).all(chainId, ...part) as (CandidateRow & { seen_hash: string })[]) {
+    for (const r of stmt(mismatchRowsSql(part.length)).all(chainId, ...part) as (CandidateRow & { seen_hash: string })[]) {
       const { seen_hash, ...row } = r;
       if (!out.has(row.address)) out.set(row.address, { ...row, code_hash: seen_hash });
     }

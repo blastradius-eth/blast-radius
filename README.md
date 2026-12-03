@@ -231,7 +231,7 @@ src/
   query/                 query engine, presets
   replay/                historical replays
   server/                HTTP API + static app
-  features/<name>/       bytecode, cases, contacts, controls, ops, search-ux, sourcify, valuation, watch
+  features/<name>/       bytecode, cases, contacts, controls, incident, ops, public-check, search-ux, sourcify, valuation, watch
 web/                     the app shell (plain HTML/CSS/JS, no build); web/features/ holds the feature modules
 docs/                    ARCHITECTURE.md and one doc per feature
 test/                    node:test tests (npm test)
