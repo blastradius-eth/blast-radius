@@ -111,7 +111,7 @@ h1, h2, h3 { line-height: 1.2; margin: 0; }
 .logo .ring { fill: none; stroke: var(--accent); stroke-width: 2; }
 .logo .r3 { stroke-opacity: 0.3; } .logo .r2 { stroke-opacity: 0.6; } .logo .core { fill: var(--accent); }
 /* Keep many feature links in one row. The strip scrolls independently of the page. */
-#nav { display: flex; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-x: auto; scrollbar-width: thin; padding: 3px; }
+#nav { position: relative; display: flex; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-x: auto; scrollbar-width: thin; padding: 3px; }
 #nav a { color: var(--muted); padding: 4px 8px; min-height: 30px; border-radius: 6px; font-weight: 550; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 #nav a:hover { color: var(--text); background: var(--panel-2); text-decoration: none; }
 #nav a.active { color: var(--accent-text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
