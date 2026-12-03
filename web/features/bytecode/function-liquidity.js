@@ -9,13 +9,20 @@ const measured = (n) => n !== null && n !== undefined && Number.isFinite(Number(
 export function mountRecordedLiquidity(host, { selector, chainId = null, signal } = {}) {
   const id = `recorded-function-liquidity-${++uid}`;
   const life = new AbortController();
-  const state = { open: true, stopped: false, sequence: 0, request: null, rows: [], canOpenReview: true };
+  const state = { open: false, stopped: false, sequence: 0, request: null, rows: [], canOpenReview: true };
   const live = () => !state.stopped && !life.signal.aborted && host.isConnected;
   setHTML(host, html`<div class="function-liquidity-heading"><div><div class="function-liquidity-title"><h3>LP holdings</h3><span class="badge">Private</span></div><p class="hint">Held LP tokens and their recorded share of pool backing for approved deployments in ${chainId === null ? 'the selected all-chain scope' : chainName(chainId)}.</p></div>
-    <button type="button" class="ghost" data-function-liquidity-toggle aria-expanded="true" aria-controls="${id}">Hide LP holdings</button></div>
-    <div id="${id}" data-function-liquidity-body role="region" aria-label="Private LP holdings"></div>`);
+    <button type="button" class="ghost" data-function-liquidity-toggle aria-expanded="false" aria-controls="${id}">Show LP holdings</button></div>
+    <div id="${id}" data-function-liquidity-body hidden role="region" aria-label="Private LP holdings"></div>`);
   const toggle = $('[data-function-liquidity-toggle]', host);
   const body = $('[data-function-liquidity-body]', host);
+
+  function open() {
+    state.open = true;
+    body.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    toggle.textContent = 'Hide LP holdings';
+  }
 
   function close() {
     state.open = false;
@@ -29,25 +36,27 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
     toggle.textContent = 'Show LP holdings';
   }
 
-  async function load() {
+  async function load({ interactive = false } = {}) {
     state.request?.abort();
     const own = ++state.sequence;
     const controller = new AbortController();
     state.request = controller;
+    if (interactive) open();
     setHTML(body, html`<p class="hint" role="status">Loading recorded LP holdings…</p>`);
     try {
       const q = new URLSearchParams({ selector });
       if (chainId !== null) q.set('chainId', String(chainId));
       const data = await api(`/api/incident/function-liquidity?${q}`, { signal: controller.signal });
-      if (!live() || !state.open || own !== state.sequence) return;
+      if (!live() || own !== state.sequence) return;
       if (!data || !Array.isArray(data.rows) || String(data.selector).toLowerCase() !== String(selector).toLowerCase()) throw new Error('The server returned no recorded exposure for this selector.');
       state.rows = data.rows;
       state.canOpenReview = data.canOpenReview !== false;
+      open();
       setHTML(body, html`<p class="hint">${num(state.rows.length)} deployments with saved observations from the last ${num(data.reviewLimit || 25)} completed reviews. Ranked by recorded USD backing, highest first. ${!state.canOpenReview ? html`<span>Read-only LP viewer access. <a href="/logout" data-function-lp-sign-out>Sign out</a></span>` : ''}</p>
         <div data-function-liquidity-rows></div>`);
       renderRows();
     } catch (e) {
-      if (!live() || !state.open || own !== state.sequence || controller.signal.aborted) return;
+      if (!interactive || !live() || own !== state.sequence || controller.signal.aborted) return;
       const unavailable = e?.status === 404;
       const privateAccess = e?.status === 401 || e?.status === 403;
       setHTML(body, privateAccess
@@ -84,7 +93,7 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
       const result = await login;
       if (!live() || !state.open || own !== state.sequence || controller.signal.aborted) return;
       if (result?.ok !== true) throw new Error('Sign-in could not be confirmed. Use the full sign-in page.');
-      await load();
+      await load({ interactive: true });
     } catch (e) {
       if (!live() || !state.open || own !== state.sequence || controller.signal.aborted) return;
       setHTML(status, html`<p class="err-text" role="alert">${e?.message || 'Sign-in failed. Try the token again.'}</p>`);
@@ -119,9 +128,9 @@ export function mountRecordedLiquidity(host, { selector, chainId = null, signal 
     if (!button || !host.contains(button)) return;
     if (button.hasAttribute('data-function-liquidity-toggle')) {
       if (state.open) close();
-      else { state.open = true; body.hidden = false; toggle.setAttribute('aria-expanded', 'true'); toggle.textContent = 'Hide LP holdings'; void load(); }
+      else void load({ interactive: true });
     }
-    if (button.hasAttribute('data-function-liquidity-retry') && state.open) void load();
+    if (button.hasAttribute('data-function-liquidity-retry') && state.open) void load({ interactive: true });
     if (button.hasAttribute('data-function-liquidity-copy')) void copyAndToast(button.dataset.functionLiquidityCopy);
   }, { signal: life.signal });
   body.addEventListener('submit', (e) => {
