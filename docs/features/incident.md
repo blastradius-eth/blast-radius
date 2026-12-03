@@ -37,11 +37,23 @@ Read each category separately. Pool reserves can overlap with claims on those re
 
 Each category reports its observed finding and coverage. A completed balance check can establish that no supported LP position was found among the checked tokens while broader holdings discovery remains incomplete. The view shows failed checks and excludes candidate tokens whose code did not exist at the historical block. A market lookup that returns no pools states which venues were checked.
 
-In **Functions**, **LP holdings** opens automatically after a selector search for authorized viewers. On a public-index instance, anyone can search Functions while signed out. Choose **Show LP holdings** to sign in and view the separate ranking of approved deployments by held LP value.
+### Managed TVL and LP holdings in Functions
 
-The panel uses the latest saved assessment for each deployment within the most recent 25 completed reviews. Each position shows the backing pool, held token balance, share of supply, and recorded USD value. When a snapshot lacks LP token decimals, the balance stays in base units. The rank uses the saved held LP total, which counts only the largest observed claim when multiple positions point to the same backing pool. Values are tied to the assessment block. Missing USD values appear after measured ones.
+Run a selector search and open **Managed TVL and LP holdings**. The panel ranks recorded observations from up to
+25 completed reviews. It includes a deployment only when it is on the current managed inventory and the server
+operator's verified deployment list. Rank by **Held LP value** or **Pool TVL** separately. Pool TVL uses the
+recorded reserves of a deployment that is itself a supported pool. Held LP value uses the recorded ownership claims,
+counting the largest claim per backing pool. Values and coverage are tied to the assessment block.
 
-On a public-index instance, set `BLAST_LP_VIEWER_TOKEN` to grant authorized readers access to the ranking through `/login`. Use at least 32 random characters, distinct from the admin and API tokens, and keep `BLAST_ADMIN_TOKEN` configured. The viewer response contains the holdings and recorded values. Open saved reviews or manage the inventory using an admin sign-in. Rotate the viewer token to invalidate existing viewer sessions.
+For a self-hosted instance, generate a read-only viewer credential with `openssl rand -hex 32`. Put it in
+`BLAST_LP_VIEWER_TOKEN` in the protected service environment and restart the service. Keep it distinct from the
+admin and API tokens, and keep `BLAST_ADMIN_TOKEN` configured. Give the viewer credential to the intended reader
+through a private channel. They can sign in directly in the managed panel or at `/login`. Viewer access loads saved
+rankings. Opening full reviews and editing the inventory use administrator access.
+
+After independently verifying control for each deployment, set `BLAST_MANAGED_LP_SCOPE` in the protected service
+environment to a JSON array with its `chainId` and `address` and restart. Missing and empty lists return no rankings.
+The UI exposes how to request a viewer credential. Server-side configuration controls issuance and scope.
 
 Start a new review after changing pairing tokens to record observations for those pairs at its assessment blocks. Matched pool reserves and associated markets remain separate categories in Incident Review.
 

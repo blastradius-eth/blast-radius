@@ -5,7 +5,7 @@ import { stmt } from '../../db/db.ts';
 import { localTrusted } from '../../server/security.ts';
 import { inspectRuntimeCode, renderRuntimeCode } from './code.ts';
 import { ADDRESS, InventoryValidationError, loadInventory, saveInventory, type ManagedDeployment, type InventoryState } from './inventory.ts';
-import { savedFunctionLiquidity } from './function-liquidity.ts';
+import { managedFunctionLiquidity, savedFunctionLiquidity } from './function-liquidity.ts';
 import {
   annotateReview, attachReviewJob, createReview, listReviews, reviewView, REVIEW_STATUSES, storedReview,
   type Annotation, type Seed,
@@ -173,6 +173,29 @@ export const ROUTES: Route[] = [
       catch (e) {
         if (e instanceof InventoryValidationError || e instanceof Error && (e.message.startsWith('BLAST_INCIDENT_INVENTORY') || e.message.startsWith('The saved incident inventory'))) {
           throw httpError(409, canOpenReview ? e.message : 'Recorded LP holdings are unavailable because the approved scope could not be loaded.');
+        }
+        throw e;
+      }
+    },
+  },
+  {
+    method: 'GET', path: route('/managed-liquidity'), rateLimit: 30, lpViewer: true,
+    describe: 'Read recorded pool and LP values for the operator-verified managed scope',
+    handler(ctx) {
+      const admin = ctx.server.adminRequired && ctx.auth.admin && ctx.auth.via !== 'none';
+      if (!admin && ctx.auth.lpViewer !== true) throw httpError(403, 'Sign in with an LP viewer or administrator token.');
+      const query = ctx.url.searchParams;
+      const selector = query.get('selector');
+      if (selector === null || !/^0x[0-9a-f]{8}$/i.test(selector)) throw httpError(400, 'Enter a four-byte hex selector.');
+      const chainArg = query.get('chainId');
+      if (query.size !== (chainArg === null ? 1 : 2)) {
+        throw httpError(400, 'Use only selector and chainId filters.');
+      }
+      const selectedChain = chainArg === null ? undefined : chainId(chainArg);
+      try { ctx.send(200, managedFunctionLiquidity(selector, selectedChain)); }
+      catch (e) {
+        if (e instanceof InventoryValidationError || e instanceof Error && (e.message.startsWith('BLAST_INCIDENT_INVENTORY') || e.message.startsWith('The saved incident inventory'))) {
+          throw httpError(409, 'Recorded LP holdings are unavailable because the approved scope could not be loaded.');
         }
         throw e;
       }

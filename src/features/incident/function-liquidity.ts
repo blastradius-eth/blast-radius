@@ -109,10 +109,11 @@ function recordedSelectors(review: SavedReview): { selectors: Set<number>; codeH
   return { selectors: new Set(extractSelectors(body, disassemble(body)).selectors), codeHash };
 }
 
-/** LP-only credentials receive a display projection, never opaque private notes or the original saved objects. */
-function viewerExposure(exposure: IncidentExposure) {
-  const held = exposure.categories.heldLp;
-  const asset = (value: IncidentExposure['categories']['heldLp']['assets'][number]) => ({
+type HeldLp = IncidentExposure['categories']['heldLp'];
+
+/** Display projections exclude opaque private notes and raw backing-pool balances. */
+function viewerAsset(value: HeldLp['assets'][number]) {
+  return {
     token: value.token, symbol: value.symbol, decimals: value.decimals, rawAmount: value.rawAmount,
     amount: value.amount, usd: value.usd,
     ...(typeof value.capped === 'boolean' ? { capped: value.capped } : {}),
@@ -121,18 +122,26 @@ function viewerExposure(exposure: IncidentExposure) {
       ...(nonnegative(value.price.capUsd) ? { capUsd: value.price.capUsd } : {}),
     } : null,
     provenance: [] as string[], notes: [] as string[],
-  });
-  const positions = held.positions.map((position) => ({
+  };
+}
+
+function viewerPositions(positions: HeldLp['positions']) {
+  return positions.map((position) => ({
     token: position.token, backingPool: position.backingPool,
     kind: ['v2', 'curve'].includes(position.kind) ? position.kind : 'recorded',
     heldRaw: position.heldRaw, supplyRaw: position.supplyRaw, share: position.share,
     ...(position.lpTokenMeta && typeof position.lpTokenMeta.symbol === 'string' && position.lpTokenMeta.symbol.length <= 128
       && Number.isInteger(position.lpTokenMeta.decimals) && position.lpTokenMeta.decimals >= 0 && position.lpTokenMeta.decimals <= 77
       ? { lpTokenMeta: { symbol: position.lpTokenMeta.symbol, decimals: position.lpTokenMeta.decimals } } : {}),
-    knownUsd: position.knownUsd, status: STATUS.has(position.status) ? position.status : 'unknown', assets: position.assets.map(asset),
+    knownUsd: position.knownUsd, status: STATUS.has(position.status) ? position.status : 'unknown', assets: position.assets.map(viewerAsset),
     unknowns: position.unknowns.length ? ['Some recorded LP position checks were incomplete.'] : [],
     provenance: [] as string[],
   }));
+}
+
+function viewerExposure(exposure: IncidentExposure) {
+  const held = exposure.categories.heldLp;
+  const positions = viewerPositions(held.positions);
   const e = held.evidence;
   const evidence = e ? {
     finding: e.finding, checkedCandidates: e.checkedCandidates, nonzeroCandidates: e.nonzeroCandidates,
@@ -151,7 +160,7 @@ function viewerExposure(exposure: IncidentExposure) {
   return {
     chainId: exposure.chainId, address: exposure.address, block: exposure.block, timestamp: exposure.timestamp,
     categories: { heldLp: {
-      status: held.status, knownUsd: held.knownUsd, positions, pools: [], assets: held.assets.map(asset),
+      status: held.status, knownUsd: held.knownUsd, positions, pools: [], assets: held.assets.map(viewerAsset),
       unknowns: held.unknowns.length ? ['Some recorded LP holdings checks were incomplete.'] : [],
       ...(evidence ? { evidence } : {}),
     } },
@@ -173,16 +182,19 @@ function viewerRow(row: FunctionLiquidityRow) {
   };
 }
 
+function inventoryKeys(chainId?: number, scope?: ReadonlySet<string>) {
+  const keys = new Set<string>();
+  for (const entry of loadInventory().entries) {
+    const key = `${entry.chainId}:${entry.address}`;
+    if ((chainId === undefined || entry.chainId === chainId) && (!scope || scope.has(key))) keys.add(key);
+  }
+  return keys;
+}
+
 /** Only this bounded completed-history query is read; timestamps and saved values remain historical evidence. */
-export function savedFunctionLiquidity(selector: string, chainId?: number, options: { canOpenReview?: boolean } = {}) {
-  const normalized = selector.toLowerCase();
-  const canOpenReview = options.canOpenReview !== false;
-  const response = (rows: FunctionLiquidityRow[]) => ({ selector: normalized, reviewLimit: FUNCTION_LIQUIDITY_REVIEW_LIMIT,
-    canOpenReview, rows: canOpenReview ? rows : rows.map(viewerRow) });
-  const selectorNumber = parseInt(normalized.slice(2), 16);
-  const managed = new Set(loadInventory().entries.filter((entry) => chainId === undefined || entry.chainId === chainId)
-    .map((entry) => `${entry.chainId}:${entry.address}`));
-  if (!managed.size) return response([]);
+function savedFunctionRows(selector: string, managed: ReadonlySet<string>): FunctionLiquidityRow[] {
+  if (!managed.size) return [];
+  const selectorNumber = parseInt(selector.slice(2), 16);
   const reviews = stmt(`SELECT r.id, recent.created_at, recent.finished_at, r.seed, r.result, r.snapshot
     FROM (
       SELECT r.rowid AS record_rowid, r.created_at, j.finished_at
@@ -227,5 +239,43 @@ export function savedFunctionLiquidity(selector: string, chainId?: number, optio
     rows.push(row);
   }
   rows.sort((a, b) => a.chainId - b.chainId || a.address.localeCompare(b.address));
-  return response(rows);
+  return rows;
+}
+
+export function savedFunctionLiquidity(selector: string, chainId?: number, options: { canOpenReview?: boolean } = {}) {
+  const normalized = selector.toLowerCase();
+  const canOpenReview = options.canOpenReview !== false;
+  const rows = savedFunctionRows(normalized, inventoryKeys(chainId));
+  return { selector: normalized, reviewLimit: FUNCTION_LIQUIDITY_REVIEW_LIMIT, canOpenReview, rows: canOpenReview ? rows : rows.map(viewerRow) };
+}
+
+/** Operators verify control independently before listing deployments in the server configuration. */
+function managedScope(): Set<string> | null {
+  const raw = process.env.BLAST_MANAGED_LP_SCOPE?.trim();
+  if (!raw || raw.length > 16_384) return null;
+  let entries: unknown;
+  try { entries = JSON.parse(raw); } catch { return null; }
+  if (!Array.isArray(entries) || !entries.length || entries.length > MAX_DEPLOYMENTS) return null;
+  const keys = new Set<string>();
+  for (const entry of entries) {
+    if (!object(entry) || Object.keys(entry).length !== 2 || !isChainId(entry.chainId)
+      || typeof entry.address !== 'string' || !ADDRESS.test(entry.address)) return null;
+    const key = `${entry.chainId}:${entry.address.toLowerCase()}`;
+    if (keys.has(key)) return null;
+    keys.add(key);
+  }
+  return keys;
+}
+
+export function managedFunctionLiquidity(selector: string, chainId?: number) {
+  const normalized = selector.toLowerCase();
+  const scope = managedScope();
+  if (!scope) return { selector: normalized, scopeStatus: 'unconfigured', rows: [] };
+  const rows = savedFunctionRows(normalized, inventoryKeys(chainId, scope)).map(({ chainId, address, block, recordedAt, exposureStatus, exposure }) => ({
+    chainId, address, block, recordedAt, exposureStatus,
+    matchedPoolUsd: exposure?.categories.matchedPool.knownUsd ?? null,
+    heldLpUsd: exposure?.categories.heldLp.knownUsd ?? null,
+    ...(exposure ? { positions: viewerPositions(exposure.categories.heldLp.positions) } : {}),
+  }));
+  return { selector: normalized, scopeStatus: 'ready', rows };
 }

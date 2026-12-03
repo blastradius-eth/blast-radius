@@ -208,6 +208,66 @@ test('LP-only bearer and cookie access returns a held-LP display projection with
   assert.equal(remoteCalls, 0);
 });
 
+test('managed history requires a scoped credential and an independently configured deployment scope', async () => {
+  const request = (params: Record<string, string>, token: string | null = lpViewer, cookie?: string) =>
+    access(`/api/incident/managed-liquidity?${new URLSearchParams(params)}`, token, 'GET', undefined, cookie);
+  const previous = process.env.BLAST_MANAGED_LP_SCOPE;
+  try {
+    delete process.env.BLAST_MANAGED_LP_SCOPE;
+    assert.equal((await request({ selector: TRANSFER }, null)).status, 401);
+    assert.equal((await request({ selector: TRANSFER }, reader)).status, 403);
+    const unconfigured = { selector: TRANSFER, scopeStatus: 'unconfigured', rows: [] };
+    const missing = await request({ selector: TRANSFER });
+    assert.equal(missing.status, 200);
+    assert.deepEqual(missing.body, unconfigured);
+    assert.deepEqual((await request({ selector: TRANSFER }, admin)).body, unconfigured);
+    for (const invalid of ['[]', '{', JSON.stringify([{ chainId: 1, address: C }, { chainId: 999, address: F }]),
+      JSON.stringify([{ chainId: 1, address: C }, { chainId: 1, address: C }])]) {
+      process.env.BLAST_MANAGED_LP_SCOPE = invalid;
+      assert.deepEqual((await request({ selector: TRANSFER })).body, unconfigured);
+    }
+
+    process.env.BLAST_MANAGED_LP_SCOPE = JSON.stringify([
+      { chainId: 1, address: C.toUpperCase() },
+      { chainId: 1, address: B }, // B is in the saved inventory on Base only.
+      { chainId: 1, address: OUTSIDE }, // This recorded deployment is absent from the current inventory.
+    ]);
+    const result = await request({ selector: TRANSFER });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers['cache-control'], 'no-store');
+    assert.equal(result.body.scopeStatus, 'ready');
+    assert.deepEqual(result.body.rows.map((row: any) => [row.chainId, row.address]), [[1, C]]);
+    const [row] = result.body.rows;
+    assert.equal(row.block, '101');
+    assert.equal(row.recordedAt, 11);
+    assert.equal(row.matchedPoolUsd, 2000);
+    assert.equal(row.heldLpUsd, 200);
+    assert.equal(row.exposureStatus, 'ready');
+    assert.equal(row.positions[0].lpTokenMeta.symbol, 'FIXTURE-LP');
+    assert.equal(row.positions[0].knownUsd, 200);
+    assert.equal('rawBalance' in row.positions[0].assets[0], false);
+    assert.equal('blockHash' in row, false);
+    assert.equal('reviewId' in row, false);
+    assert.equal('exposure' in row, false);
+    assert.equal(JSON.stringify(result.body).includes('private-analyst-internal-data-must-not-leak'), false);
+    assert.deepEqual((await request({ selector: TRANSFER }, admin)).body, result.body);
+    assert.deepEqual((await request({ selector: TRANSFER, chainId: '8453' })).body,
+      { selector: TRANSFER, scopeStatus: 'ready', rows: [] });
+    assert.equal((await request({ selector: TRANSFER, address: F })).status, 400);
+    assert.equal((await request({ selector: TRANSFER, chainId: '31337' })).status, 400);
+    assert.equal((await request({ selector: 'not-a-selector' })).status, 400);
+
+    const login = await access('/login', null, 'POST', { token: lpViewer });
+    const cookie = login.headers['set-cookie']?.[0]?.split(';')[0];
+    assert.ok(cookie);
+    assert.deepEqual((await request({ selector: TRANSFER }, null, cookie)).body, result.body);
+    assert.equal(remoteCalls, 0);
+  } finally {
+    if (previous === undefined) delete process.env.BLAST_MANAGED_LP_SCOPE;
+    else process.env.BLAST_MANAGED_LP_SCOPE = previous;
+  }
+});
+
 test('removing a managed deployment hides its saved observations, and a saved empty inventory returns no rows', async () => {
   saveInventory([{ chainId: 1, address: C }]);
   assert.deepEqual((await request({ selector: TRANSFER })).body.rows.map((row: any) => row.address), [C]);

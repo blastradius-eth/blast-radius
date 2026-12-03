@@ -28,10 +28,11 @@ export function functionSearchUrl(params) {
 }
 
 export function functionSearchHref(params) {
-  const q = new URLSearchParams({ q: params.q });
+  const q = new URLSearchParams();
+  if (params.q) q.set('q', params.q);
   if (params.chainId !== null) q.set('chainId', String(params.chainId));
   if (params.page > 1) q.set('page', String(params.page));
-  return `#/functions?${q}`;
+  return `#/functions${q.size ? `?${q}` : ''}`;
 }
 
 export function functionSearchPage(data) {

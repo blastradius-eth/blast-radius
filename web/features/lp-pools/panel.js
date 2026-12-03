@@ -2,6 +2,7 @@
 import { $, addStylesheet, api, chainBadge, chainById, chainName, dateTime, explorerUrl, html, isAddr, num, relTime, setBusy, setHTML, usd } from '../../lib.js';
 
 export const LP_POOL_CHAINS = [1, 42161, 10, 8453, 137];
+const INLINE_POOL_LIMIT = 10;
 const CHAIN_NAMES = { 1: 'Ethereum', 42161: 'Arbitrum One', 10: 'OP Mainnet', 8453: 'Base', 137: 'Polygon PoS' };
 const knownLiquidity = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const nameOf = (id) => chainById(id) ? chainName(id) : CHAIN_NAMES[id] || `Chain ${id}`;
@@ -51,7 +52,7 @@ export function publicPoolLiquidity(value) {
 export function mountPublicPoolRanking(el, { chainId = null, query: initialQuery = '', inline = false, onFilter } = {}) {
   addStylesheet(new URL('../lp-pools.css', import.meta.url));
   const requestedChain = Number(chainId);
-  const state = { life: new AbortController(), request: null, sequence: 0, snapshot: null, loading: false, error: '',
+  const state = { rowLimit: inline ? INLINE_POOL_LIMIT : Infinity, life: new AbortController(), request: null, sequence: 0, snapshot: null, loading: false, error: '',
     chainId: LP_POOL_CHAINS.includes(requestedChain) ? requestedChain : null, query: initialQuery, reserveChecks: new Map() };
   const live = () => !state.life.signal.aborted && el.isConnected;
   setHTML(el, html`<div class="lp-pools-page ${inline ? 'lp-pools-inline' : ''}">
@@ -80,6 +81,7 @@ export function mountPublicPoolRanking(el, { chainId = null, query: initialQuery
   const clear = $('[data-lp-pools-clear]', el);
 
   function applyFilters() {
+    if (inline) state.rowLimit = INLINE_POOL_LIMIT;
     onFilter?.({ chainId: state.chainId, query: state.query.trim() });
     draw();
   }
@@ -103,7 +105,7 @@ export function mountPublicPoolRanking(el, { chainId = null, query: initialQuery
     const partial = coverage.filter((c) => c?.partial).length;
     const notices = [unavailable ? `${num(unavailable)} chain${unavailable === 1 ? '' : 's'} unavailable` : '', stale ? `${num(stale)} stale` : '', partial ? `${num(partial)} partial` : ''].filter(Boolean);
     setHTML(status, html`${state.error ? html`<p class="err-text" role="alert">Refresh failed: ${state.error} Showing the previous snapshot.</p>` : ''}<span>${num(rows.length)} pool${rows.length === 1 ? '' : 's'} in the filtered sample${notices.length ? ` · Coverage: ${notices.join(', ')}` : ''}.</span>`);
-    renderPoolRows(results, rows, state.snapshot, state.chainId, state.reserveChecks, inline);
+    renderPoolRows(results, rows, state.snapshot, state.chainId, state.reserveChecks, inline, state.rowLimit);
   }
 
   async function load() {
@@ -181,6 +183,11 @@ export function mountPublicPoolRanking(el, { chainId = null, query: initialQuery
   results.addEventListener('click', (e) => {
     if (!(e.target instanceof Element)) return;
     if (e.target.closest('[data-lp-pools-retry]')) void load();
+    if (e.target.closest('[data-lp-pools-more]')) {
+      state.rowLimit += INLINE_POOL_LIMIT;
+      draw();
+      ($('[data-lp-pools-more]', results) ?? $('.tablewrap', results))?.focus({ preventScroll: true });
+    }
     const button = e.target.closest('[data-lp-pools-check-reserves]');
     if (button && results.contains(button)) void checkReserves(button.dataset.lpPoolsCheckReserves);
   }, { signal: state.life.signal });
@@ -206,20 +213,21 @@ function renderCoverage(host, snapshot) {
 
 const poolKey = (pool) => `${pool.chainId}:${pool.id}`;
 
-function renderPoolRows(host, rows, snapshot, chainId, checks, inline) {
+function renderPoolRows(host, rows, snapshot, chainId, checks, inline, limit) {
   if (!rows.length) {
     setHTML(host, html`<div class="lp-pools-empty"><h2>No pools in this selection</h2><p>${snapshot.pools.length ? 'No sampled pool matches these complete token symbols and chain. Clear the filters to see the available sample.' : 'No pool data is available in this snapshot. Refresh to try the public service again.'}</p></div>`);
     return;
   }
   setHTML(host, html`<div class="lp-pools-result-heading"><h2>${num(rows.length)} pool${rows.length === 1 ? '' : 's'}${chainId !== null ? ` on ${nameOf(chainId)}` : ''}</h2><span class="hint">Ranked by snapshot USD liquidity</span></div>
-    <div class="tablewrap" ${inline ? html`tabindex="0" role="region" aria-label="Ranked public pools"` : ''}><table class="simple lp-pools-table"><thead><tr><th scope="col">Rank</th><th scope="col">Pool</th><th scope="col">Chain</th><th scope="col">DEX</th><th scope="col" class="num" aria-sort="descending">Liquidity <span class="faint">USD</span></th><th scope="col">On-chain amounts</th></tr></thead><tbody>${rows.map((pool, index) => {
+    <div class="tablewrap" ${inline ? html`tabindex="0" role="region" aria-label="Ranked public pools"` : ''}><table class="simple lp-pools-table"><thead><tr><th scope="col">Rank</th><th scope="col">Pool</th><th scope="col">Chain</th><th scope="col">DEX</th><th scope="col" class="num" aria-sort="descending">Liquidity <span class="faint">USD</span></th><th scope="col">On-chain amounts</th></tr></thead><tbody>${rows.slice(0, limit).map((pool, index) => {
       const c = snapshot.coverage.find((row) => row.chainId === pool.chainId);
       const symbols = (Array.isArray(pool.tokens) ? pool.tokens : []).map((token) => token?.symbol || '?').join(' / ');
       const url = isAddr(pool.id) ? explorerUrl(pool.chainId, pool.id) : null;
       const key = poolKey(pool);
       const check = checks.get(key);
       return html`<tr data-lp-pool-row="${key}"><td class="lp-pools-rank" data-lp-pool-rank>${knownLiquidity(pool.liquidityUsd) ? num(index + 1) : '—'}</td><td><strong class="lp-pools-pair">${symbols || 'Tokens unavailable'}</strong><div class="mono lp-pools-address">${url ? html`<a href="${url}" target="_blank" rel="noopener noreferrer">${pool.id}</a>` : pool.id}</div>${validBlock(pool.block) ? html`<div class="small faint" data-lp-pool-block>Block ${num(pool.block)}</div>` : ''}</td><td>${chainBadge(pool.chainId)}${c?.stale ? html`<div class="small warn-text">Stale snapshot</div>` : ''}</td><td class="lp-pools-dex">${pool.dex || 'Unavailable'}</td><td class="num lp-pools-value" data-lp-pool-value title="${knownLiquidity(pool.liquidityUsd) ? `${pool.liquidityUsd.toLocaleString('en-US', { maximumSignificantDigits: 14 })} USD` : 'USD valuation unavailable'}">${publicPoolLiquidity(pool.liquidityUsd)}</td><td class="lp-pools-reserve-cell"><button type="button" class="ghost ${check?.loading ? 'busy' : ''}" data-lp-pools-check-reserves="${key}" aria-disabled="${check?.loading === true}" aria-label="${`Check reserves for ${symbols || pool.id} on ${nameOf(pool.chainId)}`}">Check reserves</button><div class="lp-pools-reserves" data-lp-pool-reserves="${key}" role="status" aria-live="polite">${reserveMarkup(check)}</div></td></tr>`;
-    })}</tbody></table></div>`);
+    })}</tbody></table></div>
+    ${rows.length > limit ? html`<button class="ghost lp-pools-more" type="button" data-lp-pools-more>Show ${num(Math.min(INLINE_POOL_LIMIT, rows.length - limit))} more pools</button>` : ''}`);
 }
 
 function reserveMarkup(check) {
