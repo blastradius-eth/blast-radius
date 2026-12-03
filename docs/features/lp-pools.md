@@ -1,0 +1,11 @@
+# Public LP ranking
+
+Open **LP Pools** or `#/lp-pools` while signed out. The page loads the public ranking in descending USD liquidity order. Filter by chain, by a token like `CRV`, or by a pair like `USDC/DAI`. Pair order is interchangeable, and pools with additional assets can match.
+
+The sample covers configured CRV, USDC, DAI, WETH and WBTC pairs on Ethereum, Arbitrum One, OP Mainnet, Base and Polygon PoS. It checks canonical Uniswap V2 and V3 factories and targeted no-hook Uniswap V4 pools, including native ETH pairs on ETH-native networks. Ethereum Curve 3pool adds DAI, USDC and USDT. The service measures up to 12 V4 candidates per chain and caches up to 100 ranked pools per chain. [Uniswap deployments](https://developers.uniswap.org/deployments.json) · [Curve MetaRegistry](https://docs.curve.finance/developer/integration/metaregistry/)
+
+All ranking reads use the server's `INFURA_PROJECT_IDS`. The app uses a single snapshot block per chain and values reserves with fresh on-chain Chainlink quotes, including quotes for stablecoins. USD liquidity is the sum of the measured tokens' USD values. A pool needs a complete reserve reading and a usable quote for each asset to enter the ranking. The page labels partial, stale and unavailable chains. [Chainlink price feeds](https://data.chain.link/feeds)
+
+**Check reserves** asks for a fresh block through Infura for a listed pool. V2 uses `getReserves()`. V3 measures ERC-20 balances held by the pool, including fees or donations, and shows active liquidity separately. Curve reads all recorded coin balances. For V4, the app verifies the full pool ID against its key and uses ReservesLens to measure core principal, excluding uncollected fees and hook assets. A capped read that cannot return complete principal can still show StateView price and active liquidity. Fresh reserve checks leave the ranking anchored to its snapshot block. [Uniswap V4 reserves guide](https://developers.uniswap.org/docs/protocols/v4/guides/reading-pool-reserves)
+
+`GET /api/lp-pools/ranking` serves the cached snapshot. `GET /api/lp-pools/reserves` accepts a chain ID and a pool ID from that snapshot. The feature has its own public pool scope. Include `lp-pools` in an explicit `BLAST_FEATURES` list.

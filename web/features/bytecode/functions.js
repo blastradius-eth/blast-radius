@@ -1,5 +1,5 @@
 // Public ABI interface discovery from the already-analyzed local index. This view makes no contract/RPC requests.
-import { $, addStylesheet, api, chainBadge, chainName, copyAndToast, html, num, registerView, replaceRoute, setBusy, setHTML } from '../../lib.js';
+import { $, addStylesheet, api, chainBadge, chainName, copyAndToast, html, num, registerView, replaceRoute, setBusy, setHTML, views } from '../../lib.js';
 import { FUNCTION_SEARCH_CHAINS, functionChainCounts, functionExplorerAddress, functionSearchHref, functionSearchPage, functionSearchParams, functionSearchUrl } from './function-search-logic.js';
 import { mountRecordedLiquidity } from './function-liquidity.js';
 
@@ -13,7 +13,8 @@ function render(el, params) {
   const state = { el, life: new AbortController(), request: null, sequence: 0, active: null, globalCounts: new Map(), liquidity: null };
   const initialChain = params.query.get('chainId') || '';
   setHTML(el, html`<div class="function-search-page">
-    <header class="function-search-heading"><h1 class="page-title">Function Search</h1><p class="lede">Find indexed deployments that share a public ABI selector. Search a function name, an exact signature, or a 4-byte selector.</p></header>
+    <header class="function-search-heading"><h1 class="page-title">Function Search</h1><p class="lede">Find indexed deployments that share a public ABI selector. Search a function name, an exact signature, or a 4-byte selector.</p>
+      ${views().some((view) => view.id === 'lp-pools') ? html`<p><a href="#/lp-pools">Browse the public LP ranking</a></p>` : ''}</header>
     <form class="card function-search-form" data-function-search-form>
       <div class="function-search-fields"><label class="field"><span class="lbl">Function name, ABI signature, or 0x selector</span><input type="text" name="function-query" data-function-query required maxlength="300" autocomplete="off" spellcheck="false" value="${params.query.get('q') || ''}" placeholder="transfer, transfer(address,uint256), or 0xa9059cbb" /></label>
         <label class="field"><span class="lbl">Chain</span><select name="function-chain" data-function-chain><option value="">All five supported chains</option>${FUNCTION_SEARCH_CHAINS.map((id) => html`<option value="${id}" ${String(id) === initialChain ? html`selected` : ''}>${chainName(id)}</option>`)}</select></label>

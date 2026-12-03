@@ -424,6 +424,8 @@ function drain(initial: Part[], n: number, fn: (part: Part, add: (p: Part) => vo
 const postFailed = (chainId: number, e: unknown) => Object.assign(new Error(`rpc request on chain ${chainId} failed: ${redact(errText(e))}`), { status: 502 });
 
 export type RpcPoolOptions = {
+  /** Use only the configured Infura project IDs and their shared pacing. */
+  infuraOnly?: boolean;
   /** BLAST_PUBLIC_RPC for this pool (default: the environment's). */
   publicRpc?: PublicRpcMode;
   /** Its public endpoints (default: the chain's publicRpcs). */
@@ -454,7 +456,7 @@ export class RpcPool {
   constructor(chainId = DEFAULT_CHAIN, opts: RpcPoolOptions = {}) {
     const chain = getChain(chainId);
     this.chainId = chainId;
-    this.publicRpc = opts.publicRpc ?? config.publicRpc;
+    this.publicRpc = opts.infuraOnly ? 'off' : opts.publicRpc ?? config.publicRpc;
     this.publicTimeoutMs = opts.publicTimeoutMs ?? PUBLIC_TIMEOUT_MS;
     const add = (url: string, label: string, tier: RpcTier, rate: Rate, more: Partial<Endpoint> = {}) =>
       this.endpoints.push({
@@ -486,7 +488,7 @@ export class RpcPool {
         ...more,
       });
     config.infuraIds.forEach((id, i) => add(`https://${chain.infura}.infura.io/v3/${id}`, `infura#${i + 1}`, 'keyed', rateFor(`infura#${i + 1}`, INFURA_RATE)));
-    const extra = [...new Set([...(chainId === 1 ? config.rpcUrls : []), ...(config.rpcUrlsByChain[chainId] ?? [])])];
+    const extra = opts.infuraOnly ? [] : [...new Set([...(chainId === 1 ? config.rpcUrls : []), ...(config.rpcUrlsByChain[chainId] ?? [])])];
     extra.forEach((u, i) => add(u, `rpc#${i + 1}`, 'keyed', rateFor(`url ${u}`, URL_RATE)));
     if (this.publicRpc !== 'off')
       for (const p of opts.publicRpcs ?? chain.publicRpcs) {

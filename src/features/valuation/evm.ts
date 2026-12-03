@@ -12,7 +12,7 @@
  */
 import { decodeFunctionResult, encodeFunctionData, parseAbi, type Hex } from 'viem';
 import { getChain } from '../../chains.ts';
-import { blockTag, rpc, type RpcRes } from '../../sources/rpc.ts';
+import { blockTag, rpc, type RpcPool, type RpcRes } from '../../sources/rpc.ts';
 import { callAnswer } from '../../value/valuation.ts';
 import { chunk, mapLimit } from './async.ts';
 import { loadTokenMeta, saveTokenMeta, type TokenMeta } from './store.ts';
@@ -128,14 +128,14 @@ const PLAIN_MIN = 8;
 
 const isRevert = (e: RpcRes['error']) => !!e && (e.code === 3 || /revert/i.test(String(e.message ?? '')));
 
-async function plainCalls(chainId: number, calls: Call[], block: number, out: Res[], offset: number, signal?: AbortSignal): Promise<void> {
+async function plainCalls(client: RpcPool, calls: Call[], block: number, out: Res[], offset: number, signal?: AbortSignal): Promise<void> {
   for (const part of chunk(calls.map((c, i) => [c, i] as const), 40)) {
     if (signal?.aborted) return;
     let res: RpcRes[];
     try {
       evmStats.posts++;
       evmStats.ethCalls += part.length;
-      res = await rpc(chainId).batch(
+      res = await client.batch(
         part.map(([c]) => ({ method: 'eth_call', params: [{ to: c.target, data: c.data }, blockTag(block)] })),
         part.length,
       );
@@ -170,14 +170,14 @@ function decodeAgg(r: RpcRes | undefined, n: number): Res[] | null {
   }
 }
 
-async function runRanges(chainId: number, mc: string, calls: Call[], block: number, ranges: [number, number][], out: Res[], signal?: AbortSignal): Promise<void> {
+async function runRanges(client: RpcPool, mc: string, calls: Call[], block: number, ranges: [number, number][], out: Res[], signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return;
   const reqs = ranges.map(([s, e]) => ({ method: 'eth_call', params: [{ to: mc, data: encodeAgg(calls.slice(s, e)) }, blockTag(block)] }));
   let res: RpcRes[] | null = null;
   try {
     evmStats.posts++;
     evmStats.ethCalls += reqs.length;
-    res = await rpc(chainId).batch(reqs, reqs.length);
+    res = await client.batch(reqs, reqs.length);
   } catch {
     evmStats.failures++;
     res = null;
@@ -193,10 +193,10 @@ async function runRanges(chainId: number, mc: string, calls: Call[], block: numb
   });
   for (const [s, e] of retry) {
     evmStats.splits++;
-    if (e - s <= PLAIN_MIN) await plainCalls(chainId, calls.slice(s, e), block, out, s, signal);
+    if (e - s <= PLAIN_MIN) await plainCalls(client, calls.slice(s, e), block, out, s, signal);
     else {
       const m = (s + e) >> 1;
-      await runRanges(chainId, mc, calls, block, [
+      await runRanges(client, mc, calls, block, [
         [s, m],
         [m, e],
       ], out, signal);
@@ -208,19 +208,20 @@ async function runRanges(chainId: number, mc: string, calls: Call[], block: numb
  * Run view calls at `block`: Multicall3 (allowFailure) in chunks of 250, 8 chunks per HTTP post, `concurrency` posts
  * at once; plain eth_call batches before the chain's Multicall3 deploy block. Never throws: unknown results are null.
  */
-export async function multicall(chainId: number, calls: Call[], block: number, opts: { signal?: AbortSignal; concurrency?: number; chunk?: number } = {}): Promise<Res[]> {
+export async function multicall(chainId: number, calls: Call[], block: number, opts: { signal?: AbortSignal; concurrency?: number; chunk?: number; rpcPool?: RpcPool } = {}): Promise<Res[]> {
   const out: Res[] = new Array<Res>(calls.length).fill(null);
   if (!calls.length) return out;
   evmStats.subcalls += calls.length;
   const mc = getChain(chainId).multicall3;
+  const client = opts.rpcPool ?? rpc(chainId);
   if (block < mc.deployBlock) {
-    await plainCalls(chainId, calls, block, out, 0, opts.signal);
+    await plainCalls(client, calls, block, out, 0, opts.signal);
     return out;
   }
   const size = Math.max(1, opts.chunk ?? CHUNK);
   const ranges: [number, number][] = [];
   for (let i = 0; i < calls.length; i += size) ranges.push([i, Math.min(calls.length, i + size)]);
-  await mapLimit(chunk(ranges, PER_POST), opts.concurrency ?? 4, (group) => runRanges(chainId, mc.address, calls, block, group, out, opts.signal));
+  await mapLimit(chunk(ranges, PER_POST), opts.concurrency ?? 4, (group) => runRanges(client, mc.address, calls, block, group, out, opts.signal));
   return out;
 }
 
