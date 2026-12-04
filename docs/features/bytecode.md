@@ -125,7 +125,56 @@ selector. The page shows per-chain counts and paginated results from the analyze
 proxy implementations. A shared selector describes an interface and can collide with another signature. Search uses
 stored records through `GET /api/bytecode/function-search`.
 
-Select a chain count to drill into that network. The **Public LP ranking** appears directly on Function Search.
+Select a chain count to drill into that network. **Rank by** orders the deployments by chain and address (the
+default) or by **Live holdings (USD)**, which signed-out visitors can use too. That ranking reads what every matching
+deployment in scope holds now: its chain's native coin (through Multicall3's `getEthBalance`) and those of the core
+token list's main assets the chain has (the wrapped native coin, WETH, USDC and its main bridged forms, USDT or USDT0,
+DAI and WBTC; the list has no WBTC on Base), with `balanceOf` at the chain's head minus 2, in Multicall3 batches of
+1,000 reads, through `INFURA_PROJECT_IDS` only (no `RPC_URLS` or public endpoints). Amounts are priced with the core's
+current USD prices (DefiLlama, kept 15 minutes in the core's price cache, the ranking's only database write). Other
+tokens, LP and vault positions and a token's own supply are not counted, so a deployment can hold more than its
+figure. Deployments holding a counted asset come first, largest first (ties by chain and address), then those holding
+none of them, then those whose read failed (**Unavailable**, never shown as $0), then those not read this time
+(**Not read**), each by chain and address. Each row shows its figure, its largest assets and the block read; an asset
+held without a current price is named and not counted (`src/features/bytecode/holdings.ts`).
+
+The reads spend the operator's Infura quota for anonymous visitors, so they are bounded. Every post a ranking's reads
+send, the RPC pool's own re-sends included, is counted and checked against these limits before it is sent; once one is
+reached, the ranking sends nothing more:
+
+- At most `BLAST_FUNCTION_HOLDINGS_CALLS_PER_HOUR` eth_calls (default 600; `0` turns the ranking off) are posted in
+  any hour.
+- One visitor (an IP address; IPv6 by /64) posts at most half of that in an hour. When its first ranking in the hour
+  needs more, it may post what that ranking posted plus the estimate of reading what it left without a figure, so a
+  search can finish it. Callers exempt from cost limits (a plain local server; the admin when `BLAST_ADMIN_TOKEN` is
+  set) are not limited.
+- A ranking posts nothing after 5 minutes (a post already sent may take up to 30 seconds to answer), after its
+  visitor leaves (a new search on the page cancels the previous one), or once Infura leaves a chain's head block or a
+  whole slice of reads unanswered (its rate limits apply to the project across chains).
+- A ranking whose estimate (every post answered) does not fit what is left of the hour's budget, or of what the
+  visitor may still post, is refused with a 503 before it waits or reads. The message says whether nothing is left or
+  only not enough for this many deployments (then one chain may still fit).
+- One ranking reads at a time across visitors, one chain and one post (up to 8 eth_calls) at a time. Four more may
+  wait; others get a 503.
+- A ranking covers at most 50,000 deployments (400: on all chains, choose one chain).
+- Each address's figure is kept for 30 minutes (2 minutes when its read failed or it holds an asset without a price
+  now) and serves every selector it matches.
+
+Only a search reads: the first page of a new search. The pager's pages, page 1 included (`read=0`), are pages of the
+last ranking made for the same visitor, selector and scope, for 5 minutes after it was made, so paging never reads,
+waits or meets the budget; without that ranking, a page ranks the figures kept now (and is not kept itself, so pages
+that read nothing never push a visitor's ranking out). What a ranking did not read shows as **Not read**, and the page
+says why and when to search again: the time limit or Infura not answering (search again), the hour's budget or the
+visitor's share (later in the hour), re-sent requests that used what a visitor's first ranking in the hour was allowed
+(search again now: that ranking keeps an allowance to finish, as long as its figures are kept), or a page that found no
+ranking to show (search again). A cold ranking of `balanceOf(address)` (about 36,500 matches) takes about 250
+eth_calls. Without `INFURA_PROJECT_IDS`, when the budget or the visitor's share cannot cover the ranking, while busy,
+when Infura answers nothing (no head block, and no figure in scope to show) or when no USD price is available, the
+ranking answers 503 and the address order still works; reads Infura leaves unanswered come back as **Unavailable**
+rows. Each read logs one line (`function holdings: read N deployment(s) …`) with what it posted, its estimate, how
+long it took, the hour's total and why it stopped.
+
+The **Public LP ranking** appears directly on Function Search.
 It loads automatically, including for signed-out visitors, and ranks the configured pool sample by USD liquidity.
 Use its **Pool chain** and **Token symbol or pair** filters to explore the snapshot and **Check reserves** to read
 the token amounts. The pool sample is independent of the selector and analyzed deployments. [Public LP ranking](lp-pools.md)
@@ -268,7 +317,7 @@ the shared codes of the clone families are analyzed, thousands can be left to ch
 |---|---|
 | `GET /api/bytecode/<chain>/<address>[?lookup=1][&fetch=0]` | `{chainId, chain, address, indexed, verified, name, analyzed, fetchedNow, check: {status, checkedAt, block, indexedHash, source, error}, implementation, coverage: {complete, unanalyzed, pending, analyzedCodes, byChain: {"<chainId>": {pending, unanalyzed, unchecked, stale}}} (similar code among unanalyzed contracts is not in `similar`), code: {codeHash, size, analyzedAt, analyzerVersion, current, family, dispatch, proxy, metadata: {compiler, version, hashKind, hash, experimental, offset, format}, verifiedCompiler, agreement: agree\|mismatch\|no-metadata\|no-version\|unverified, compiler: {compiler, version, source, similarity?, from?}, inferred, flags, selectors: [{selector, names, source, codes}], identical, similar: [10 × {codeHash, similarity, exact, chainId, address, name, verified, deployments, compiler}]}, lookup}`. Code not analyzed yet is fetched (one `eth_getCode`) unless `fetch=0`. For an address that is not indexed, fetching (and storing its analysis) needs the admin token when one is set (403 otherwise: index it first), so callers cannot grow the database with arbitrary contracts. 404 for an unknown chain or an address with no code that is not indexed. 60/min. |
 | `GET /api/bytecode/selector/<0x + 8 hex>[?chain=C][&limit=N]` | `{selector, names, source, codes, contracts, direct, clones, proxies, verified, byChain, valuation, top: [{chainId, address, name, verified, language, compilerVersion, codeHash, match: direct\|clone\|proxy, implementation, valueUsd, valuedAt}]}`. Every deployment a `{selectors: [sel]}` query would list: contracts whose own code has the selector (indexed code hash, or the code the backfill found), minimal proxies of those the index never linked, and the clones and proxies the index links to any of them (one level, as the engine expands), where factory pools keep most of the value. `codeHash` is the code that has the selector (a clone's: its implementation's). Top 50 (max 200), ranked by the newest stored valuation of each contract through the core's `storedValuation` (value at risk: the larger of held and issued value, valuation adapters included), stated per row with its block (`valuedAt`); nothing is valued by this route; never-valued rows have `null`; then verified first. 30/min. |
-| `GET /api/bytecode/function-search?q=Q[&chainId=C][&page=N]` | `q`: a function name, an ABI signature (canonicalized as for `selectors`) or a four-byte selector, up to 300 characters. A name answers `{kind: 'signatures', name, signatures: [{signature, selector}] (≤ 50), truncated}`: the overloads known here (built-in names and cached signatures). A signature or selector answers `{kind: 'matches', selector, signature, total, page, pageSize: 50, byChain: [{chainId, count}], rows: [{chainId, address, name, match: direct\|clone\|proxy, implementation}], coverage: {complete, unanalyzed, unchecked, stale, byChain}}`: the deployments whose analyzed code has the selector, then the minimal proxies and proxies linked to them (one level), ordered by chain and address, 50 per page. Stored records only: no network request and no valuation. The server keeps each chain's matches and coverage for a selector for 5 minutes (at most 200,000 rows in 500 lists), so newly analyzed code can take that long to appear. 400 for a bad `q`, `chainId` or `page`. 30/min. |
+| `GET /api/bytecode/function-search?q=Q[&chainId=C][&page=N][&rank=address\|holdings][&read=0\|1]` | `q`: a function name, an ABI signature (canonicalized as for `selectors`) or a four-byte selector, up to 300 characters. A name answers `{kind: 'signatures', name, signatures: [{signature, selector}] (≤ 50), truncated}`: the overloads known here (built-in names and cached signatures). A signature or selector answers `{kind: 'matches', selector, signature, rank, total, page, pageSize: 50, byChain: [{chainId, count}], rows: [{chainId, address, name, match: direct\|clone\|proxy, implementation}], coverage: {complete, unanalyzed, unchecked, stale, byChain}}`: the deployments whose analyzed code has the selector, then the minimal proxies and proxies linked to them (one level), ordered by chain and address, 50 per page, with `rank: 'address'`: stored records only, no network request. With `rank=holdings` (`rank: 'holdings'`) the matches in scope are ranked by what they hold now (see "Function Search" above: read through Infura, priced with DefiLlama, kept 30 minutes per address): each row adds `heldUsd`, `heldAt` (the block read), `heldAssets` (`[{symbol, usd}]`, its largest assets of $1 or more, at most 3), `heldUnpriced` (assets held without a current price, not counted) and `heldStatus` (`read`, `failed` or `unread`: not read this time), `heldUsd` and `heldAt` null unless read; the answer adds `holdings: {basis, held, none, unavailable, unread, stopped, chains: [{chainId, assets, unpriced}]}` (how many hold a counted asset, hold none, are unavailable (failed or not read), were not read this time and why: `time` (the time limit), `infura` (Infura stopped answering), `budget` (the hour's budget ran out), `share` (this client's share of it ran out), `resent` (requests Infura made it send again used what this client's first ranking in the hour was allowed; a search now reads the rest) or `kept` (a page that read nothing, a later one or `read=0`, and found no ranking of this search for this client, so it ranks the figures kept now), `null` when all were read; per chain the assets read and those that the figures shown hold without a price). Page 1 reads what is not kept, unless `read=0` (the pager going back to page 1); a later page, and page 1 with `read=0`, is a page of the last ranking made for the same client, selector and scope (for 5 minutes after it was made), else ranks the figures kept now, and reads nothing. 400 when more than 50,000 matches are in scope; 503 when the ranking is off, Infura is not configured or answers nothing (no head block and no figure in scope), other reads keep it busy, what is left of the hourly budget or of this client's share of it cannot cover the ranking, or no USD price is available; reads Infura leaves unanswered come back as unavailable rows (200). The server keeps each chain's matches and coverage for a selector for 5 minutes (at most 200,000 rows in 500 lists), so newly analyzed code can take that long to appear. 400 for a bad `q`, `chainId`, `page`, `rank` or `read`. 30/min. |
 | `GET /api/bytecode/stats` | analyzer version, codes (with metadata, signatures, proxies, stale, inferred), distinct selectors, cached signature names, address checks per chain and status, pending per chain, and `disassembler`: `{engine: native\|port, available, via: env\|vendor\|null, commit, pinned, problem}` (which disassembler runs; no local path). `bytecode stats` prints the same |
 | `POST /api/bytecode/backfill` | body `{chainId?, limit?, force?}`; 202 `{id, deduped: false}`, 200 when a backfill is already queued or running, 400 on bad params. A write route (admin token when one is set). 10/min. |
 | `GET /api/bytecode/<chain>/<address>/disasm[?format=evm\|listing]` | the stored code as assembly, `text/plain` (see "Code: disassembly and decompiler"). 30/min. |

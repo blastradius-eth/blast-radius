@@ -1,7 +1,8 @@
 /**
  * The bytecode browser module's pure helpers (web/features/bytecode/logic.js), run under Node: how the selectors box
- * splits what people paste, and which similarity threshold the drawer offers first. Also checks the module files
- * follow the web rules that can be checked statically.
+ * splits what people paste, and which similarity threshold the drawer offers first; and Function Search's links
+ * (web/features/bytecode/function-search-logic.js): the API URL and the page link keep the chain, page and rank. Also
+ * checks the module files follow the web rules that can be checked statically.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,6 +10,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const L = await import(String(new URL('../web/features/bytecode/logic.js', import.meta.url)));
+const F = await import(String(new URL('../web/features/bytecode/function-search-logic.js', import.meta.url)));
 const webDir = fileURLToPath(new URL('../web/features/', import.meta.url));
 
 test('the selectors box splits at line breaks, semicolons and commas outside parentheses, never at spaces', () => {
@@ -26,6 +28,26 @@ test('the selectors box splits at line breaks, semicolons and commas outside par
   assert.deepEqual(L.splitList(''), []);
   assert.deepEqual(L.splitList(undefined), []);
   assert.deepEqual(L.splitList('a(b,(c,d)), e)'), ['a(b,(c,d))', 'e)'], 'an unbalanced ) does not hide later separators');
+});
+
+test('Function Search links keep the chain, page and rank; the default rank adds nothing to them', () => {
+  const plain = F.functionSearchParams(' 0x70a08231 ', '1', '3');
+  assert.deepEqual(plain, { q: '0x70a08231', chainId: 1, page: 3, rank: 'address' });
+  assert.equal(F.functionSearchUrl(plain), '/api/bytecode/function-search?q=0x70a08231&page=3&chainId=1');
+  assert.equal(F.functionSearchHref(plain), '#/functions?q=0x70a08231&chainId=1&page=3');
+  const ranked = F.functionSearchParams('balanceOf(address)', null, 1, 'holdings');
+  assert.deepEqual(ranked, { q: 'balanceOf(address)', chainId: null, page: 1, rank: 'holdings' });
+  assert.equal(F.functionSearchUrl(ranked), '/api/bytecode/function-search?q=balanceOf%28address%29&page=1&rank=holdings');
+  assert.equal(F.functionSearchHref(ranked), '#/functions?q=balanceOf%28address%29&rank=holdings');
+  assert.equal(F.functionSearchHref({ q: '', chainId: 10, page: 1, rank: 'holdings' }), '#/functions?chainId=10&rank=holdings');
+  // The pager asks for a page of the ranking already made (read=0); the link never carries it, and nor does the address order.
+  assert.equal(F.functionSearchUrl({ ...ranked, read: false }), '/api/bytecode/function-search?q=balanceOf%28address%29&page=1&rank=holdings&read=0');
+  assert.equal(F.functionSearchUrl({ ...ranked, read: true }), '/api/bytecode/function-search?q=balanceOf%28address%29&page=1&rank=holdings');
+  assert.equal(F.functionSearchHref({ ...ranked, read: false }), '#/functions?q=balanceOf%28address%29&rank=holdings');
+  assert.equal(F.functionSearchUrl({ ...plain, read: false }), '/api/bytecode/function-search?q=0x70a08231&page=3&chainId=1');
+  for (const rank of [undefined, null, ''])assert.equal(F.functionSearchParams('x()', null, 1, rank).rank, 'address');
+  for (const rank of ['HOLDINGS', 'value', 'holdings ']) assert.throws(() => F.functionSearchParams('x()', null, 1, rank), /Rank by chain and address, or by live holdings/);
+  assert.deepEqual(F.FUNCTION_SEARCH_RANKS, ['address', 'holdings']);
 });
 
 test('the drawer offers the highest threshold that still reaches the most similar code', () => {

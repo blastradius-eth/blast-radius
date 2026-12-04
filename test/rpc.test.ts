@@ -170,6 +170,74 @@ test('call(): a rate-limited answer is asked again; an HTTP 429 cools the endpoi
   await assert.rejects(odd.call('eth_blockNumber', []), /eth_blockNumber: no result in the answer/);
 });
 
+test('a gate is asked before every post, re-sends and head re-checks included: the items of a post it holds come back unanswered and are not asked again; a call it holds throws; postRetries bounds whole-post retries', async () => {
+  /**
+   * A gate that lets `n` items through in all, then holds every post; `asked` records what it was asked: each post
+   * asks twice, with 0 before any wait and with its items right before it is sent.
+   */
+  const gateFor = (n: number) => {
+    const asked: number[] = [];
+    return { asked, gate: (items: number) => { asked.push(items); if (items > n) return false; n -= items; return true; } };
+  };
+  const pool = fresh();
+  const some = gateFor(5);
+  const res = await pool.batch(balances(8), 5, { gate: some.gate });
+  assert.deepEqual(some.asked.filter(Boolean), [5, 3]);
+  assert.equal(some.asked.filter((n) => n === 0).length, 2, 'each post asks first with 0');
+  assert.equal(posts.length, 1, 'the held post was not sent');
+  assert.deepEqual(res.slice(0, 5).map((r) => r.result), ['0x0000', '0x0001', '0x0002', '0x0003', '0x0004']);
+  for (const r of res.slice(5)) assert.deepEqual(r, { error: { code: -1, message: 'not sent: the caller stopped the read' } });
+
+  // A post the provider refused (HTTP 429) is sent again only through the gate.
+  const resend = fresh();
+  const both = gateFor(100);
+  answer = (items, n) => (n === 1 ? { status: 429 } : items.map(ok));
+  assert.deepEqual((await resend.batch(balances(4), 4, { gate: both.gate })).map((r) => r.result), ['0x0000', '0x0001', '0x0002', '0x0003']);
+  assert.deepEqual([both.asked.filter(Boolean), posts.length], [[4, 4], 2]);
+  const stopped = fresh();
+  const once = gateFor(4);
+  answer = (items, n) => (n === 1 ? { status: 429 } : items.map(ok));
+  const held = await stopped.batch(balances(4), 4, { gate: once.gate });
+  assert.deepEqual([once.asked.filter(Boolean), posts.length, held.every((r) => r.error?.message.startsWith('not sent'))], [[4, 4], 1, true]);
+  // A read stopped meanwhile is held before the endpoint's cool-down, not after waiting it out.
+  const cooling = fresh();
+  let going = true;
+  answer = (items, n) => { if (n === 1) { going = false; return { status: 429 }; } return items.map(ok); };
+  const started = performance.now();
+  const cut = await cooling.batch(balances(2), 2, { gate: () => going });
+  assert.deepEqual([posts.length, cut.every((r) => r.error?.message.startsWith('not sent'))], [1, true]);
+  assert.ok(performance.now() - started < 1500, `held at once, not after the cool-down (${Math.round(performance.now() - started)} ms)`);
+
+  answer = (items) => items.map(ok);
+  const calls = fresh();
+  await assert.rejects(calls.blockNumber({ gate: () => false }), (e: { notSent?: boolean }) => e.notSent === true);
+  assert.equal(posts.length, 0);
+  const counted = gateFor(1);
+  assert.equal(await calls.blockNumber({ gate: counted.gate }), HEAD);
+  assert.deepEqual([counted.asked, posts.length], [[0, 1], 1]);
+
+  // The head re-check a gated read needs ("header not found" for a block past the head it knows) passes its gate too.
+  const past = [{ method: 'eth_getBalance', params: [`0x${'0'.repeat(40)}`, `0x${(HEAD + 5).toString(16)}`] }];
+  answer = (items) => items.map((it) => (it.method === 'eth_blockNumber' ? ok(it) : { jsonrpc: '2.0', id: it.id, error: { code: -32000, message: 'header not found' } }));
+  const checking = fresh();
+  const open = gateFor(100);
+  await checking.batch(past, 1, { gate: open.gate });
+  assert.deepEqual([open.asked.filter(Boolean), posts.map((p) => p[0].method)], [[1, 1], ['eth_getBalance', 'eth_blockNumber']]);
+  const shut = fresh();
+  const just = gateFor(1);
+  await shut.batch(past, 1, { gate: just.gate });
+  assert.deepEqual([just.asked.filter(Boolean), posts.length], [[1, 1], 1], 'the re-check was asked for, and held');
+  answer = (items) => items.map(ok);
+
+  // postRetries: a post that keeps failing as a whole is sent 1 + postRetries times, then the batch throws.
+  resetRpcRates();
+  posts.length = 0;
+  const brief = new RpcPool(1, { postRetries: 1 });
+  answer = () => ({ status: 502 });
+  await assert.rejects(brief.batch(balances(2), 2), /failed/);
+  assert.equal(posts.length, 2);
+});
+
 test('isRateLimited: limits are asked again; an answer about the request (too many log results) is not', () => {
   assert.equal(isRateLimited({ error: { code: -32005, message: 'project ID request rate exceeded' } }), true);
   assert.equal(isRateLimited({ error: { code: 429, message: 'Too Many Requests' } }), true);

@@ -129,6 +129,8 @@ const WHOLE_TO_GROW = 3;
 const CALL_REASKS = 3;
 /** Times a post that failed as a whole (HTTP errors) is tried again, on another endpoint when one is free. */
 const POST_RETRIES = 5;
+/** How long a keyed endpoint may take to answer a post. */
+const KEYED_TIMEOUT_MS = 60_000;
 /** A public endpoint's cool-down after a failure (ms): doubled with each failure in a row, at most PUBLIC_COOL_MAX. A timeout's is longer than the timeout. */
 const PUBLIC_COOL = { rate: 15_000, error: 5_000, timeout: 30_000, refused: 60_000 } as const;
 const PUBLIC_COOL_MAX = 10 * 60_000;
@@ -377,7 +379,15 @@ type Need = {
   /** The size of the first of them (bytes): an endpoint whose maxBody is smaller cannot take it. */
   bytes?: number;
 };
-type Sent = { kind: 'answer'; res: any } | { kind: 'too-large' } | { kind: 'failed'; error: unknown };
+type Sent = { kind: 'answer'; res: any } | { kind: 'too-large' } | { kind: 'failed'; error: unknown } | { kind: 'held' };
+/**
+ * A caller's limit on what one read may post, re-sends and head re-checks included. It is asked twice for each post:
+ * with 0 before the endpoint's cool-down and pacing (may the read go on at all?), then with the post's item count right
+ * before it is sent (counted when it answers true). When it answers false the post is not sent, and no other is tried
+ * for those items: batch() returns them unanswered (NOT_SENT), call() throws (notSent).
+ */
+export type PostGate = (items: number) => boolean;
+const NOT_SENT: RpcRes = { error: { code: -1, message: 'not sent: the caller stopped the read' } };
 /**
  * What an item's answer means: an answer; dropped (asked again later); sent again in smaller posts; asked elsewhere
  * now, because the endpoint lacks that state (noState: the block), lags behind the head (lag), refused it (refused: a
@@ -432,6 +442,10 @@ export type RpcPoolOptions = {
   publicRpcs?: readonly PublicRpc[];
   /** How long a public endpoint may take to answer a post (default PUBLIC_TIMEOUT_MS; tests shorten it). */
   publicTimeoutMs?: number;
+  /** How long a keyed endpoint may take to answer a post (default KEYED_TIMEOUT_MS, 60 s). */
+  keyedTimeoutMs?: number;
+  /** Times a post that failed as a whole is tried again (default POST_RETRIES, 5). */
+  postRetries?: number;
 };
 
 export class RpcPool {
@@ -446,6 +460,8 @@ export class RpcPool {
   private shrunkAt = 0;
   private readonly hasKeyed: boolean;
   private readonly publicTimeoutMs: number;
+  private readonly keyedTimeoutMs: number;
+  private readonly postRetries: number;
   /** The highest head seen (eth_blockNumber, the 'latest' block) and when, and the highest block known to exist. */
   private head: number | null = null;
   private headSeenAt = 0;
@@ -458,6 +474,8 @@ export class RpcPool {
     this.chainId = chainId;
     this.publicRpc = opts.infuraOnly ? 'off' : opts.publicRpc ?? config.publicRpc;
     this.publicTimeoutMs = opts.publicTimeoutMs ?? PUBLIC_TIMEOUT_MS;
+    this.keyedTimeoutMs = opts.keyedTimeoutMs !== undefined && opts.keyedTimeoutMs > 0 ? opts.keyedTimeoutMs : KEYED_TIMEOUT_MS;
+    this.postRetries = opts.postRetries !== undefined && Number.isSafeInteger(opts.postRetries) && opts.postRetries >= 0 ? opts.postRetries : POST_RETRIES;
     const add = (url: string, label: string, tier: RpcTier, rate: Rate, more: Partial<Endpoint> = {}) =>
       this.endpoints.push({
         url,
@@ -674,12 +692,15 @@ export class RpcPool {
     return this.head === null || Date.now() - this.headSeenAt > HEAD_RECHECK_MS;
   }
 
-  /** Ask the head again (at most every HEAD_RECHECK_MS; callers in the meantime share the one request). */
-  private refreshHead(): Promise<void> {
+  /**
+   * Ask the head again (at most every HEAD_RECHECK_MS; callers in the meantime share the one request). `gate`: the
+   * gate of the read that needs it, which the re-check passes like the read's own posts.
+   */
+  private refreshHead(gate?: PostGate): Promise<void> {
     if (this.headCheck) return this.headCheck;
     if (Date.now() - this.headAskedAt < HEAD_RECHECK_MS) return Promise.resolve();
     this.headAskedAt = Date.now();
-    this.headCheck = this.blockNumber()
+    this.headCheck = this.blockNumber({ gate })
       .then(
         () => undefined,
         () => undefined,
@@ -703,8 +724,11 @@ export class RpcPool {
     return latest && ep.tier === 'public' && this.head !== null ? atBlock(req, toHex(Math.max(0, this.head - PIN_BACK))) : req;
   }
 
-  /** What an item's answer from `ep` means (see the class comment). `batched`: it came in a post of several. */
-  private async verdict(r: RpcRes | undefined, req: RpcReq, ep: Endpoint, batched: boolean): Promise<Verdict> {
+  /**
+   * What an item's answer from `ep` means (see the class comment). `batched`: it came in a post of several; `gate`: the
+   * read's (a head re-check passes it).
+   */
+  private async verdict(r: RpcRes | undefined, req: RpcReq, ep: Endpoint, batched: boolean, gate?: PostGate): Promise<Verdict> {
     if (!r) return { kind: 'drop' };
     const e = r.error;
     if (!e) {
@@ -715,7 +739,7 @@ export class RpcPool {
       // part); for one past the head, see pastHead().
       const n = r.result === null ? lookupBlock(req) : null;
       if (n !== null) {
-        if (n > this.known) await this.refreshHead();
+        if (n > this.known) await this.refreshHead(gate);
         if (n <= this.known) return { kind: 'elsewhere', lag: true };
         return this.pastHead(ep);
       }
@@ -731,12 +755,12 @@ export class RpcPool {
     let lacks = NO_STATE.test(msg);
     if (!lacks && typeof b === 'number' && NO_BLOCK.test(msg)) {
       // "header not found" for a block that exists: this node lags or lacks it; for one past the head, see pastHead().
-      if (b > this.known) await this.refreshHead();
+      if (b > this.known) await this.refreshHead(gate);
       if (b > this.known) return this.pastHead(ep);
       lacks = true;
     }
     if (lacks) {
-      if (typeof b === 'number' && !this.historical(req)) await this.refreshHead();
+      if (typeof b === 'number' && !this.historical(req)) await this.refreshHead(gate);
       if (b !== null && this.historical(req)) return { kind: 'elsewhere', noState: b === 'hash' ? Infinity : b };
       return { kind: 'elsewhere', lag: true };
     }
@@ -753,20 +777,23 @@ export class RpcPool {
     return ep.tier === 'keyed' ? { kind: 'answer' } : { kind: 'elsewhere' };
   }
 
-  /** One HTTP post to one endpoint, paced by its item count. Never retried here. */
-  private async postOnce(ep: Endpoint, body: unknown, attempt: number, why: Why): Promise<Sent> {
+  /** One HTTP post to one endpoint, paced by its item count, unless `gate` holds it. Never retried here. */
+  private async postOnce(ep: Endpoint, body: unknown, attempt: number, why: Why, gate?: PostGate): Promise<Sent> {
     // Counted before the first await, so a pick() made meanwhile sees this endpoint busy.
     ep.inFlight++;
     try {
       const batched = Array.isArray(body);
       const items = batched ? Math.max(1, (body as unknown[]).length) : 1;
       const text = JSON.stringify(body);
+      // A read its caller has stopped waits for nothing: no cool-down, no pacer slot.
+      if (gate && !gate(0)) return { kind: 'held' };
       if (ep.coolUntil > Date.now()) await sleep(ep.coolUntil - Date.now());
       await ep.pacer.take(items);
+      if (gate && !gate(items)) return { kind: 'held' };
       ep.calls++;
       ep.items += items;
       if (ep.tier === 'public') ep.why[why] = (ep.why[why] ?? 0) + items;
-      const timeoutMs = ep.tier === 'public' ? this.publicTimeoutMs : 60_000;
+      const timeoutMs = ep.tier === 'public' ? this.publicTimeoutMs : this.keyedTimeoutMs;
       const sentAt = Date.now();
       let status: number;
       let res: any;
@@ -820,12 +847,14 @@ export class RpcPool {
    * more times, where a refusal for its size, or a public endpoint's failure while the pool has keyed endpoints, does
    * not count (that endpoint is avoided for this request from then on, and the keyed endpoints come first). A state
    * read at 'latest' sent to a public endpoint is pinned below the head. Returns the answer, its endpoint and the
-   * request as sent. Throws when it fails as a whole; `noEndpoint` when no endpoint was left to ask.
+   * request as sent. Throws when it fails as a whole; `noEndpoint` when no endpoint was left to ask; `notSent` when
+   * `gate` held it.
    */
   private async post(
     body: { jsonrpc: string; id: number; method: string; params: unknown[] },
-    retries = POST_RETRIES,
+    retries = this.postRetries,
     need: Need = {},
+    gate?: PostGate,
   ): Promise<{ res: any; ep: Endpoint; sent: RpcReq }> {
     const req: RpcReq = { method: body.method, params: body.params };
     const latest = readsLatest(req);
@@ -835,7 +864,7 @@ export class RpcPool {
     for (let attempt = 0; ; ) {
       let got = this.pick(ask);
       if (got?.ep.tier === 'public' && latest && this.headStale) {
-        await this.refreshHead();
+        await this.refreshHead(gate);
         got = this.pick(ask);
       }
       if (!got) {
@@ -845,8 +874,9 @@ export class RpcPool {
       }
       const { ep, why } = got;
       const sentReq = this.sendable(req, ep, latest);
-      const sent = await this.postOnce(ep, { ...body, params: sentReq.params }, attempt, why);
+      const sent = await this.postOnce(ep, { ...body, params: sentReq.params }, attempt, why, gate);
       if (sent.kind === 'answer') return { res: sent.res, ep, sent: sentReq };
+      if (sent.kind === 'held') throw Object.assign(new Error(`rpc request on chain ${this.chainId} not sent: the caller stopped the read`), { status: 503, notSent: true });
       lastErr = sent.kind === 'failed' ? sent.error : new Error('the request is too large for the endpoint');
       if (sent.kind === 'too-large' || (ep.tier === 'public' && this.hasKeyed)) {
         avoid.add(ep);
@@ -862,9 +892,9 @@ export class RpcPool {
   /**
    * One request. A rate-limited answer is asked again (up to CALL_REASKS times, with a growing pause); one saying the
    * node lacks the state or the block (or a public endpoint's refusal) is asked on another endpoint; other errors
-   * throw. A block lookup that no endpoint left has answers null.
+   * throw. A block lookup that no endpoint left has answers null. `gate`: see PostGate.
    */
-  async call<T = any>(method: string, params: unknown[]): Promise<T> {
+  async call<T = any>(method: string, params: unknown[], opts: { gate?: PostGate } = {}): Promise<T> {
     const req: RpcReq = { method, params };
     const b = stateBlock(req);
     const avoid = new Set<Endpoint>();
@@ -873,7 +903,7 @@ export class RpcPool {
     for (let attempt = 0; ; ) {
       let got: { res: any; ep: Endpoint; sent: RpcReq };
       try {
-        got = await this.post({ jsonrpc: '2.0', id: 1, method, params }, POST_RETRIES, need);
+        got = await this.post({ jsonrpc: '2.0', id: 1, method, params }, this.postRetries, need, opts.gate);
       } catch (e) {
         // No endpoint left that could answer: the last answer stands (an error not about the request; a lookup's null).
         if (last && (e as { noEndpoint?: boolean }).noEndpoint) {
@@ -884,7 +914,7 @@ export class RpcPool {
       }
       const { res: body, ep, sent } = got;
       const res = asResponse(body);
-      const v = await this.verdict(res, sent, ep, false);
+      const v = await this.verdict(res, sent, ep, false, opts.gate);
       if (v.kind === 'drop' && attempt < CALL_REASKS) {
         this.throttled(ep);
         if (ep.tier === 'keyed' && this.fallbackPublic) need.reask = (need.reask ?? 0) + 1;
@@ -918,8 +948,9 @@ export class RpcPool {
    * `{error: {code: -1, message: 'missing response'}}` (or the rate-limit error, or code -32002 when no endpoint left
    * could serve it): no answer, never to be read as one. Throws when a post fails as a whole on the keyed endpoints
    * (HTTP errors on every one it was tried on; a public endpoint's failures do not count while there are keyed ones).
+   * `gate` (see PostGate): the items of a post it holds come back unanswered too, and are not asked again.
    */
-  async batch(reqs: RpcReq[], size = 50): Promise<RpcRes[]> {
+  async batch(reqs: RpcReq[], size = 50, opts: { gate?: PostGate } = {}): Promise<RpcRes[]> {
     const out: RpcRes[] = new Array(reqs.length);
     const blocks = reqs.map(stateBlock);
     const hist = reqs.map((r) => this.historical(r));
@@ -961,7 +992,7 @@ export class RpcPool {
         let got = this.pick(need);
         // 'latest' reads go to a public endpoint pinned below a head no older than HEAD_RECHECK_MS: ask it first if need be.
         if (got?.ep.tier === 'public' && this.headStale && part.items.some((i) => latest[i])) {
-          await this.refreshHead();
+          await this.refreshHead(opts.gate);
           got = this.pick(need);
         }
         if (!got) {
@@ -988,9 +1019,13 @@ export class RpcPool {
         const payload = sentReqs.map((r, i) => ({ jsonrpc: '2.0', id: i, method: r.method, params: r.params }));
         const single = ep.maxBatch === 1;
         // Started before the rest of the part is queued, so this post takes its pacer slot first.
-        const sending = this.postOnce(ep, single ? payload[0] : payload, part.fails, why);
+        const sending = this.postOnce(ep, single ? payload[0] : payload, part.fails, why, opts.gate);
         if (take.length < part.items.length) add({ items: part.items.slice(take.length), fails: part.fails });
         const sent = await sending;
+        if (sent.kind === 'held') {
+          for (const idx of take) out[idx] = NOT_SENT;
+          return;
+        }
         if (sent.kind === 'failed') {
           if (ep.tier === 'public' && this.hasKeyed) {
             // A public endpoint's failure: these items avoid it for the rest of this call and go to the keyed endpoints
@@ -1002,7 +1037,7 @@ export class RpcPool {
             add({ items: take, fails: part.fails });
             return;
           }
-          if (part.fails >= POST_RETRIES) throw postFailed(this.chainId, sent.error);
+          if (part.fails >= this.postRetries) throw postFailed(this.chainId, sent.error);
           await sleep(200 * 2 ** Math.min(part.fails, 4));
           add({ items: take, fails: part.fails + 1 });
           return;
@@ -1024,7 +1059,7 @@ export class RpcPool {
           const byId = new Map<number, RpcRes>(res.filter((r: any) => r && typeof r.id === 'number').map((r: any) => [r.id, r]));
           answers = take.map((_, i) => byId.get(i));
         }
-        const verdicts = await Promise.all(take.map((_, i) => this.verdict(answers[i], sentReqs[i], ep, !single)));
+        const verdicts = await Promise.all(take.map((_, i) => this.verdict(answers[i], sentReqs[i], ep, !single, opts.gate)));
         let lost = 0;
         let refused = 0;
         let lags = 0;
@@ -1070,8 +1105,8 @@ export class RpcPool {
     return out;
   }
 
-  async blockNumber(): Promise<number> {
-    return Number(await this.call<string>('eth_blockNumber', []));
+  async blockNumber(opts: { gate?: PostGate } = {}): Promise<number> {
+    return Number(await this.call<string>('eth_blockNumber', [], opts));
   }
 
   async block(tag: number | 'latest'): Promise<{ number: number; timestamp: number }> {

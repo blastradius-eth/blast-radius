@@ -1,7 +1,9 @@
 /**
  * Public ABI interface discovery within the existing local analyzed index. No RPC, valuation, decompilation,
- * signature lookup, incident evidence or similarity analysis is performed by this read model. Each chain's matches
- * for a selector and each chain's coverage counts are kept in memory for a few minutes (settings below).
+ * signature lookup, incident evidence or similarity analysis is performed by this read model, except that
+ * rank=holdings reads what the matches hold now through Infura and values it in USD with DefiLlama's current prices
+ * (holdings.ts, bounded there). Each chain's matches for a selector and each chain's coverage counts are kept in memory
+ * for a few minutes (settings below).
  */
 import { CHAINS, isChainId } from '../../chains.ts';
 import { httpError } from '../../core/registry.ts';
@@ -10,6 +12,7 @@ import { acceptName, BUILTIN, canonicalSignature, parseSelectorInput } from './s
 import { selectorHex } from './selectors.ts';
 import { addressesWithCode } from './store.ts';
 import { ANALYZER_VERSION } from './analyze.ts';
+import { HOLDINGS_BASIS, holdingsOf, maxRankedDeployments, type ChainHoldings, type Held, type HoldingsStop } from './holdings.ts';
 
 export const FUNCTION_SEARCH_PAGE_SIZE = 50;
 const NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -73,11 +76,13 @@ function keepMatches(key: string, rows: FunctionSearchRow[], inUse: ReadonlySet<
   keptRows += rows.length;
 }
 
-/** Forget kept matches and coverage counts (tests; after a large ingest). */
+/** Forget kept matches, coverage counts and holdings rankings (tests; after a large ingest). */
 export function clearFunctionSearchCache(): void {
   matchCache.clear();
   keptRows = 0;
   coverageCache.clear();
+  rankings.clear();
+  rankedRows = 0;
 }
 
 /** Change how long and how much a search keeps (tests; an operator). Clears what is kept; returns the previous settings. */
@@ -97,6 +102,115 @@ export type FunctionSearchRow = {
   match: 'direct' | 'clone' | 'proxy';
   implementation: string | null;
 };
+/**
+ * Result orders: address (by chain, then address) or holdings (what each match holds now, highest first; then those
+ * holding none of the assets read, then those whose read failed, then those not read, each by chain and address).
+ */
+export const FUNCTION_SEARCH_RANKS = ['address', 'holdings'] as const;
+export type FunctionSearchRank = (typeof FUNCTION_SEARCH_RANKS)[number];
+/** read: a figure; failed: its read failed (tried again after a short wait); unread: not read this time (read next time). */
+type HeldStatus = 'read' | 'failed' | 'unread';
+type RankedRow = FunctionSearchRow & {
+  heldUsd?: number | null;
+  heldAt?: number | null;
+  heldAssets?: Held['assets'];
+  heldUnpriced?: string[];
+  heldStatus?: HeldStatus;
+};
+/**
+ * Why a holdings ranking left matches unread: see HoldingsStop; 'kept': the ranking read nothing (read=0, a later page)
+ * and found no ranking of this search to page through, so it ranked the figures kept now.
+ */
+type RankingStop = HoldingsStop | 'kept';
+type Coverage = { complete: boolean; unanalyzed: number; unchecked: number; stale: number; byChain: ChainCoverage[] };
+type HoldingsSummary = { held: number; none: number; unavailable: number; unread: number; stopped: RankingStop | null; chains: ChainHoldings[] };
+/**
+ * A holdings ranking: every match in scope in order with its figure (null: the read failed; undefined: not read), and
+ * the parts of its answer that every page of it repeats (total, byChain, the holdings summary, coverage).
+ */
+type Ranking = {
+  at: number;
+  rows: FunctionSearchRow[];
+  held: (Held | null | undefined)[];
+  total: number;
+  byChain: { chainId: number; count: number }[];
+  summary: HoldingsSummary;
+  coverage: Coverage;
+};
+/**
+ * The last holdings rankings by client, selector and scope, each for ttlMs after it was made, at most
+ * RANKINGS.maxEntries of them and RANKINGS.maxRows rows together (the least recently used go first): a page asked for
+ * without a read (a later page, or read=0 as the page's pager asks) is a page of that ranking, with its figures, its
+ * counts and its account of what was not read, and reads nothing. A ranking holds its rows itself, so it outlives the
+ * match lists it ranked.
+ */
+const RANKINGS = { maxEntries: 32, maxRows: 200_000 };
+const rankings = new Map<string, Ranking>();
+let rankedRows = 0;
+const current = (r: Ranking) => performance.now() - r.at < settings.ttlMs;
+
+function dropRanking(key: string): void {
+  const old = rankings.get(key);
+  if (!old) return;
+  rankings.delete(key);
+  rankedRows -= old.rows.length;
+}
+
+function savedRanking(key: string): Ranking | undefined {
+  const r = rankings.get(key);
+  if (!r) return undefined;
+  if (!current(r)) {
+    dropRanking(key);
+    return undefined;
+  }
+  rankings.delete(key);
+  rankings.set(key, r);
+  return r;
+}
+
+function saveRanking(key: string, r: Ranking): void {
+  dropRanking(key);
+  for (const [k, v] of rankings) if (!current(v)) dropRanking(k);
+  if (settings.ttlMs <= 0 || r.rows.length > RANKINGS.maxRows) return;
+  for (const k of rankings.keys()) {
+    if (rankings.size < RANKINGS.maxEntries && rankedRows + r.rows.length <= RANKINGS.maxRows) break;
+    dropRanking(k);
+  }
+  rankings.set(key, r);
+  rankedRows += r.rows.length;
+}
+
+/**
+ * Rank the matches by their figures: the largest first (ties by chain and address), then those holding none of the
+ * assets read, then those whose read failed, then those not read, each by chain and address.
+ */
+function rankByHoldings(m: MatchedQuery, lists: { chainId: number; matches: FunctionSearchRow[] }[], values: Map<number, Map<string, Held | null>>,
+  chains: ChainHoldings[], stopped: RankingStop | null): Ranking {
+  const positive: [FunctionSearchRow, Held][] = [];
+  const none: [FunctionSearchRow, Held][] = [];
+  const failed: FunctionSearchRow[] = [];
+  const notRead: FunctionSearchRow[] = [];
+  for (const { chainId, matches } of lists) {
+    const got = values.get(chainId);
+    for (const row of matches) {
+      const held = got?.get(row.address);
+      if (held === undefined) notRead.push(row);
+      else if (held === null) failed.push(row);
+      else if (held.usd > 0) positive.push([row, held]);
+      else none.push([row, held]);
+    }
+  }
+  positive.sort(([a, x], [b, y]) => y.usd - x.usd || a.chainId - b.chainId || (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
+  const rows: FunctionSearchRow[] = [];
+  const held: (Held | null | undefined)[] = [];
+  for (const [row, h] of positive) { rows.push(row); held.push(h); }
+  for (const [row, h] of none) { rows.push(row); held.push(h); }
+  for (const row of failed) { rows.push(row); held.push(null); }
+  for (const row of notRead) { rows.push(row); held.push(undefined); }
+  return { at: performance.now(), rows, held, total: m.total, byChain: m.byChain.map((c) => ({ ...c })), coverage: coverageOf(m.chains),
+    summary: { held: positive.length, none: none.length, unavailable: failed.length + notRead.length, unread: notRead.length, stopped: notRead.length ? stopped : null, chains } };
+}
+
 type IndexedRow = {
   address: string;
   name: string | null;
@@ -288,7 +402,18 @@ export function searchKnownFunctionNames(name: string) {
     .map(([signature, selector]) => ({ signature, selector: selectorHex(selector) })), truncated: sorted.length > FUNCTION_SEARCH_PAGE_SIZE };
 }
 
-export function functionSearch(query: string, opts: { chainId?: number; page?: number } = {}) {
+/** A valid query for one selector: the selector, the signature to show (null when not unique), the page. */
+type SelectorQuery = { kind: 'selector'; selector: number; signature: string | null; page: number; offset: number };
+type MatchedQuery = Omit<SelectorQuery, 'kind'> & {
+  kind: 'matched';
+  chains: number[];
+  lists: { chainId: number; matches: FunctionSearchRow[] }[];
+  byChain: { chainId: number; count: number }[];
+  total: number;
+};
+
+/** Validate a query: a bare name answers its known overloads; a signature or selector gives the selector to match. */
+function parseQuery(query: string, opts: { chainId?: number; page?: number }): ReturnType<typeof searchKnownFunctionNames> | SelectorQuery {
   const q = typeof query === 'string' ? query.trim() : '';
   if (!q || q.length > 300) throw httpError(400, 'Enter a function name, ABI signature or 4-byte selector, up to 300 characters.');
   const page = opts.page ?? 1;
@@ -305,31 +430,107 @@ export function functionSearch(query: string, opts: { chainId?: number; page?: n
       : 'Enter one function name, ABI signature or 4-byte selector.');
   }
   const known = knownNames(selector);
+  return { kind: 'selector', selector, signature: signature ?? (known.length === 1 ? known[0] : null), page, offset: (page - 1) * FUNCTION_SEARCH_PAGE_SIZE };
+}
+
+/** Every chain's matches in scope for a selector (kept lists). */
+function matchSelector(p: SelectorQuery, chainId?: number): MatchedQuery {
   let hashes: string[] | undefined;
   const codeHashes = () => (hashes ??= (stmt("SELECT b.code_hash FROM bytecode_selectors s JOIN bytecode_code b ON b.id = s.code_id WHERE s.selector = ? AND (b.proxy IS NULL OR b.proxy != 'blueprint')")
-    .all(selector) as { code_hash: string }[]).map((r) => r.code_hash));
-  const chains = opts.chainId === undefined ? CHAINS.map((c) => c.id).sort((a, b) => a - b) : [opts.chainId];
-  const rows: FunctionSearchRow[] = [];
+    .all(p.selector) as { code_hash: string }[]).map((r) => r.code_hash));
+  const chains = chainId === undefined ? CHAINS.map((c) => c.id).sort((a, b) => a - b) : [chainId];
   const byChain: { chainId: number; count: number }[] = [];
+  const lists: { chainId: number; matches: FunctionSearchRow[] }[] = [];
   let total = 0;
-  const offset = (page - 1) * FUNCTION_SEARCH_PAGE_SIZE;
   const used = new Set<string>();
-  for (const chainId of chains) {
-    const matches = keptMatches(selector, chainId, codeHashes, used);
-    const count = matches.length;
-    if (count) byChain.push({ chainId, count });
-    // Only the requested 50 response rows, as copies: the kept list answers later requests too. No value reads or
-    // risk ordering are involved.
-    if (count && total + count > offset && rows.length < FUNCTION_SEARCH_PAGE_SIZE) {
-      const start = Math.max(0, offset - total);
+  for (const id of chains) {
+    const matches = keptMatches(p.selector, id, codeHashes, used);
+    if (matches.length) byChain.push({ chainId: id, count: matches.length });
+    lists.push({ chainId: id, matches });
+    total += matches.length;
+  }
+  return { ...p, kind: 'matched', chains, lists, byChain, total };
+}
+
+/** Validate a query and match it: a bare name's known overloads, or every chain's matches in scope. */
+function matchQuery(query: string, opts: { chainId?: number; page?: number }): ReturnType<typeof searchKnownFunctionNames> | MatchedQuery {
+  const p = parseQuery(query, opts);
+  return p.kind === 'signatures' ? p : matchSelector(p, opts.chainId);
+}
+
+function coverageOf(chains: number[]): Coverage {
+  const byChain = chains.map((chainId) => ({ ...keptCoverage(chainId) }));
+  return { complete: byChain.every((c) => c.unanalyzed === 0 && c.unchecked === 0 && c.stale === 0),
+    unanalyzed: byChain.reduce((n, c) => n + c.unanalyzed, 0), unchecked: byChain.reduce((n, c) => n + c.unchecked, 0),
+    stale: byChain.reduce((n, c) => n + c.stale, 0), byChain };
+}
+
+function matchesAnswer(m: MatchedQuery, rank: FunctionSearchRank, rows: RankedRow[]) {
+  return { kind: 'matches' as const, selector: selectorHex(m.selector), signature: m.signature, rank, total: m.total, page: m.page,
+    pageSize: FUNCTION_SEARCH_PAGE_SIZE, byChain: m.byChain, rows, coverage: coverageOf(m.chains) };
+}
+
+/** The search in the address order: stored records only, no network request. */
+export function functionSearch(query: string, opts: { chainId?: number; page?: number } = {}) {
+  const m = matchQuery(query, opts);
+  if (m.kind === 'signatures') return m;
+  // Only the requested 50 response rows, as copies: the kept list answers later requests too.
+  const rows: RankedRow[] = [];
+  let before = 0;
+  for (const { matches } of m.lists) {
+    if (rows.length >= FUNCTION_SEARCH_PAGE_SIZE) break;
+    if (before + matches.length > m.offset) {
+      const start = Math.max(0, m.offset - before);
       for (const row of matches.slice(start, start + FUNCTION_SEARCH_PAGE_SIZE - rows.length)) rows.push({ ...row });
     }
-    total += count;
+    before += matches.length;
   }
-  const coverageByChain = chains.map((chainId) => ({ ...keptCoverage(chainId) }));
-  const coverage = { complete: coverageByChain.every((c) => c.unanalyzed === 0 && c.unchecked === 0 && c.stale === 0),
-    unanalyzed: coverageByChain.reduce((n, c) => n + c.unanalyzed, 0), unchecked: coverageByChain.reduce((n, c) => n + c.unchecked, 0),
-    stale: coverageByChain.reduce((n, c) => n + c.stale, 0), byChain: coverageByChain };
-  return { kind: 'matches' as const, selector: selectorHex(selector), signature: signature ?? (known.length === 1 ? known[0] : null),
-    total, page, pageSize: FUNCTION_SEARCH_PAGE_SIZE, byChain, rows, coverage };
+  return matchesAnswer(m, 'address', rows);
+}
+
+/**
+ * The search in either order. rank=holdings ranks every match in scope by what it holds now (rankByHoldings). A first
+ * page reads what is not kept (holdings.ts: kept 30 minutes per address, one read at a time, within an hourly budget)
+ * and is kept as this client's ranking of the selector and scope (rankings). A page asked for without a read (a later
+ * page, or `read` false) is a page of that ranking when there is one, and otherwise ranks the figures kept now; it
+ * reads nothing.
+ */
+export async function rankedFunctionSearch(query: string, opts: { chainId?: number; page?: number; rank?: FunctionSearchRank; read?: boolean; signal?: AbortSignal; client?: string } = {}) {
+  const rank = opts.rank ?? 'address';
+  if (!FUNCTION_SEARCH_RANKS.includes(rank)) throw httpError(400, 'rank must be address or holdings.');
+  if (rank === 'address') return functionSearch(query, opts);
+  const p = parseQuery(query, opts);
+  if (p.kind === 'signatures') return p;
+  const key = `${opts.client ?? ''}|${p.selector}|${opts.chainId ?? 'all'}`;
+  const reuse = p.page > 1 || opts.read === false;
+  let ranking = reuse ? savedRanking(key) : undefined;
+  if (!ranking) {
+    const m = matchSelector(p, opts.chainId);
+    const max = maxRankedDeployments();
+    if (m.total > max) {
+      const n = `${m.total.toLocaleString('en-US')} indexed deployments share this selector`;
+      const limit = `more than the ${max.toLocaleString('en-US')} a live holdings ranking reads`;
+      throw httpError(400, opts.chainId === undefined ? `${n} on all chains: ${limit}. Choose one chain, or rank by chain and address.`
+        : `${n} on ${CHAINS.find((c) => c.id === opts.chainId)?.name ?? `chain ${opts.chainId}`}: ${limit}. Rank by chain and address instead.`);
+    }
+    const lists = m.lists.filter((l) => l.matches.length);
+    const { values, chains, stopped } = await holdingsOf(lists.map(({ chainId, matches }) => ({ chainId, addresses: matches.map((r) => r.address) })),
+      { signal: opts.signal, client: opts.client, read: !reuse });
+    ranking = rankByHoldings(m, lists, values, chains, reuse ? 'kept' : stopped);
+    // Only a ranking that read is kept: a page that read nothing ranks the kept figures again next time, so requests that
+    // cost nothing cannot push other visitors' rankings out.
+    if (!reuse) saveRanking(key, ranking);
+  }
+  const rows: RankedRow[] = [];
+  for (let i = p.offset; i < Math.min(p.offset + FUNCTION_SEARCH_PAGE_SIZE, ranking.rows.length); i++) {
+    const held = ranking.held[i];
+    rows.push({ ...ranking.rows[i], heldUsd: held ? held.usd : null, heldAt: held ? held.block : null, heldAssets: held ? held.assets.map((a) => ({ ...a })) : [],
+      heldUnpriced: held ? [...held.unpriced] : [], heldStatus: held ? 'read' : held === null ? 'failed' : 'unread' });
+  }
+  const { summary, coverage } = ranking;
+  return { kind: 'matches' as const, selector: selectorHex(p.selector), signature: p.signature, rank: 'holdings' as const, total: ranking.total, page: p.page,
+    pageSize: FUNCTION_SEARCH_PAGE_SIZE, byChain: ranking.byChain.map((c) => ({ ...c })),
+    holdings: { basis: HOLDINGS_BASIS, held: summary.held, none: summary.none, unavailable: summary.unavailable, unread: summary.unread, stopped: summary.stopped,
+      chains: summary.chains.map((c) => ({ chainId: c.chainId, assets: [...c.assets], unpriced: [...c.unpriced] })) },
+    rows, coverage: { ...coverage, byChain: coverage.byChain.map((c) => ({ ...c })) } };
 }

@@ -15,7 +15,8 @@ import { getAddress } from './store.ts';
 import { bytecodeDetail, selectorReport, stats } from './report.ts';
 import { evmToolPublicStatus } from './evm-native.ts';
 import { MAX_REQUEST_TIMEOUT_MS, MAX_RUNTIME_CODE, codeAtAddress, decompileCached, decompileTimeoutMs, disasmCode, prewarm } from './decompile-run.ts';
-import { functionSearch } from './function-search.ts';
+import { FUNCTION_SEARCH_RANKS, rankedFunctionSearch, type FunctionSearchRank } from './function-search.ts';
+import { ipKey } from '../../server/security.ts';
 
 const chainOf = (s: string): number => {
   const n = Number(s);
@@ -29,21 +30,37 @@ const ADDRESS = { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' };
 export const ROUTES: Route[] = [
   {
     method: 'GET', path: /^\/api\/bytecode\/function-search$/, rateLimit: 30,
-    describe: 'Find a public ABI interface in the existing local analyzed index, without network requests or valuation',
+    describe: 'Find a public ABI interface in the existing local analyzed index (no network request); rank=holdings ranks the matches by what they hold now, read through Infura and priced with DefiLlama on the first page (holdings.ts: kept 30 minutes per address, one read at a time, a time limit, an hourly budget with a per-client share), later pages (and page 1 with read=0) being pages of that ranking',
     summary: 'local function interface search',
     query: { type: 'object', required: ['q'], properties: {
       q: { type: 'string', minLength: 1, maxLength: 300, description: 'Function name, complete ABI signature or 4-byte selector' },
       chainId: { type: 'string', pattern: '^\\d+$', description: 'Optional supported numeric chain id' },
       page: { type: 'string', pattern: '^[1-9]\\d*$', description: '1-based page, 50 deployments per page' },
+      rank: { type: 'string', enum: [...FUNCTION_SEARCH_RANKS], description: 'address (default): by chain and address; holdings: by the USD value of the native coin and main assets each match holds now (at most 50,000 matches in scope), largest first, then those holding none, then those whose read failed, then those not read this time. Page 1 reads what is not kept; a later page is a page of the last ranking made for this caller, selector and scope (for 5 minutes after it was made), else ranks the figures kept now and reads nothing' },
+      read: { type: 'string', enum: ['0', '1'], description: 'rank=holdings only. 1 (default): page 1 reads what is not kept. 0: page 1 reads nothing either and is, like a later page, a page of the last ranking for this caller, selector and scope (the page asks for it when going back to page 1)' },
     } },
-    response: { type: 'object', description: 'kind signatures: locally known overloads; kind matches: selector, signature, exact indexed total, page, pageSize 50, byChain, rows ordered by chain and address, and local analysis coverage' },
-    handler(ctx) {
+    response: { type: 'object', description: 'kind signatures: locally known overloads; kind matches: selector, signature, rank, exact indexed total, page, pageSize 50, byChain, rows (rank address: by chain and address; rank holdings: by held USD, each row with heldUsd, heldAt (the block read), heldAssets (its largest assets, at most 3), heldUnpriced (assets held without a price now) and heldStatus (read, failed or unread), heldUsd and heldAt null when it was not read, plus holdings {basis, held: matches holding a counted asset, none: holding none, unavailable: failed or not read, unread: not read this time, stopped: why some were not read (time: the time limit; infura: Infura stopped answering; budget: the hourly budget ran out; share: this client\'s share of it ran out; resent: the requests Infura made it send again used what this client\'s first ranking in the hour was allowed, and a search now can read the rest; kept: this answer read nothing (a later page, or read=0) and found no ranking of this search for this client, so it ranks the figures kept now) or null, chains: [{chainId, assets, unpriced}]}), and local analysis coverage; 400 when more than 50,000 matches are in scope; 503 when the live read cannot run now (off, no Infura or no answer from it, busy, what is left of the hourly budget or of this client\'s share cannot cover it, no prices); reads Infura leaves unanswered come back as unavailable rows' },
+    handler: async (ctx) => {
       const q = ctx.url.searchParams.get('q') ?? '';
       const chainArg = ctx.url.searchParams.get('chainId');
       const pageArg = ctx.url.searchParams.get('page');
+      const rankArg = ctx.url.searchParams.get('rank');
+      const readArg = ctx.url.searchParams.get('read');
       if (chainArg !== null && !/^\d{1,12}$/.test(chainArg)) throw httpError(400, 'Choose a supported numeric chainId.');
       if (pageArg !== null && !/^[1-9]\d{0,15}$/.test(pageArg)) throw httpError(400, 'page must be a positive safe integer.');
-      ctx.send(200, functionSearch(q, { ...(chainArg !== null ? { chainId: Number(chainArg) } : {}), ...(pageArg !== null ? { page: Number(pageArg) } : {}) }));
+      if (rankArg !== null && !(FUNCTION_SEARCH_RANKS as readonly string[]).includes(rankArg)) throw httpError(400, 'rank must be address or holdings.');
+      if (readArg !== null && readArg !== '0' && readArg !== '1') throw httpError(400, 'read must be 0 or 1.');
+      // A visitor who leaves (a new search aborts the old one) gives up its place in the holdings queue, or stops its read.
+      const left = new AbortController();
+      const gone = () => { if (!ctx.res.writableFinished) left.abort(); };
+      ctx.res.once('close', gone);
+      try {
+        ctx.send(200, await rankedFunctionSearch(q, { ...(chainArg !== null ? { chainId: Number(chainArg) } : {}), ...(pageArg !== null ? { page: Number(pageArg) } : {}),
+          ...(rankArg !== null ? { rank: rankArg as FunctionSearchRank } : {}), ...(readArg === '0' ? { read: false } : {}), signal: left.signal,
+          ...(ctx.cost.exempt ? {} : { client: ipKey(ctx.ip) }) }));
+      } finally {
+        ctx.res.off('close', gone);
+      }
     },
   },
   {
