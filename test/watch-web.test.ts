@@ -141,7 +141,8 @@ test('static rules: the stylesheet uses the theme variables (light and dark), no
     // Theme variables everywhere; the one exception is the dialog scrim, a translucent dark wash in both themes.
     assert.ok(/var\(--|transparent|none|inherit|currentColor/.test(v) || (m[1] === 'background' && /^rgb\([\d ]+\/ \d+%\)$/.test(v)), `${m[1]}: ${v}`);
   }
-  assert.match(css, /\.watch-dialog::backdrop/);
+  // The dialog dims the page with the app-wide backdrop (style.css), the same for every modal.
+  assert.match(fs.readFileSync(new URL('../web/style.css', import.meta.url), 'utf8'), /^dialog::backdrop \{ background: rgb\(10 12 18 \/ 45%\); \}$/m);
   assert.match(css, /prefers-reduced-motion/);
 });
 

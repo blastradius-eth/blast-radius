@@ -62,7 +62,7 @@ export function mountCodeViewer(host, first, request, { requireFunction = false,
     </div>
     <div class="incident-code-toolbar">
       <label class="field"><span class="lbl">${requireFunction ? 'Reviewed function' : 'Function'}</span>
-        <select data-code-function><option value="">${requireFunction ? 'Select the function you reviewed' : 'Whole contract'}</option>
+        <select data-code-function><option value="">${requireFunction ? 'Select a function' : 'Whole contract'}</option>
           ${functions.map((f) => html`<option value="${f.entry}">${functionLabel(f)}</option>`)}
         </select>
       </label>

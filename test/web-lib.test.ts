@@ -373,3 +373,26 @@ test("no button in the app is disabled while it works: busy instead, so keyboard
   assert.match(src, /setBusy\(btn, true\);/);
   assert.match(src, /setBusy\(btn, false\);/, 'a failure makes it pressable again, where it is');
 });
+
+test('the break helpers put <wbr> only at word joints and escape the text; keepShort keeps a short address whole', () => {
+  const r = (parts: unknown) => String(lib.html`${parts}`);
+  assert.equal(r(lib.nameBreaks('ERC2771ContextUpgradeable')), 'ERC2771<wbr>Context<wbr>Upgradeable');
+  assert.equal(r(lib.nameBreaks('my_func_Name')), 'my_<wbr>func_<wbr>Name');
+  assert.equal(
+    r(lib.idBreaks('solidity · inherits ERC2771Context | Ownable · fn transfer(address,uint256) · chains [1,10] · a/b')),
+    'solidity · inherits ERC2771<wbr>Context |<wbr> Ownable · fn transfer(address,<wbr>uint256) · chains [1,10] · a/<wbr>b',
+  );
+  assert.equal(r(lib.idBreaks(null)), '');
+  assert.equal(r(lib.nameBreaks('<b>x</b>Yz')), '&lt;b&gt;x&lt;/b&gt;Yz');
+  assert.equal(r(lib.keepShort('Deployer 0x1234…abcd & co')), 'Deployer <span class="shortaddr">0x1234…abcd</span> &amp; co');
+  assert.deepEqual(lib.splitAfter('aBcD', /[a-z](?=[A-Z])/g), ['a', 'Bc', 'D']);
+});
+
+test('web/: no regex lookbehind, which Safari before 16.4 cannot parse (every module importing the file would stop)', () => {
+  const WEB = path.join(REPO, 'web');
+  const hits = (fs.readdirSync(WEB, { recursive: true }) as string[])
+    .map(String)
+    .filter((f) => f.endsWith('.js'))
+    .flatMap((f) => fs.readFileSync(path.join(WEB, f), 'utf8').split('\n').flatMap((l, i) => (/\(\?<[=!]/.test(l) ? [`${f}:${i + 1}`] : [])));
+  assert.deepEqual(hits, []);
+});

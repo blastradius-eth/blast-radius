@@ -2,7 +2,7 @@
 
 import { api, chainBadge, chainName, contractHref, html, isAddr, matchBadge, num, registerView, searchHref, setHTML, usd, $ } from '../lib.js';
 
-registerView({ id: 'replays', title: 'Replays', nav: 'Replays', order: 30, render });
+registerView({ id: 'replays', title: 'Replays', nav: 'Replays', order: 30, group: 'investigate', icon: 'replay', render });
 
 async function render(el) {
   setHTML(
@@ -55,7 +55,7 @@ async function renderEmpty(host) {
             ${presets.map(
               (p) => html`<article class="card replay mini">
                 <h2>${p.title}</h2>
-                <div class="meta">Incident ${p.date} · ${(p.query?.chains ?? [1]).map((c) => chainBadge(c))}</div>
+                <div class="meta">Incident ${p.date} · ${(p.query?.chains ?? [1]).map((c, i) => html`${i ? ' ' : ''}${chainBadge(c)}`)}</div>
                 <p class="muted">${p.summary}</p>
                 <div class="row-actions"><a class="ghost" href="${searchHref(p.query ?? {}, { preset: p.id })}">Run the signature</a></div>
               </article>`,
@@ -138,7 +138,7 @@ function replayCard(r) {
     <h2>${r.title}</h2>
     <div class="meta">
       ${chainBadge(chainId)} Incident ${r.incidentDate} · valued at block ${num(r.block)} on ${chainName(chainId)} · replay run
-      ${r.ranAt ? new Date(r.ranAt * 1000).toLocaleString() : '—'}
+      ${r.ranAt ? new Date(r.ranAt * 1000).toLocaleString().replace(/\s/g, '\u00a0') : '—'}
     </div>
     <p class="muted">
       Signature: ${sig ? html`<code>${sig}</code>` : ''}${(r.query?.features ?? []).length ? html` + <code>${r.query.features.join(', ')}</code>` : ''}${(r.query?.inherits ?? []).length
@@ -171,7 +171,7 @@ function replayCard(r) {
     <h3 class="muted">The contracts that were actually exploited</h3>
     <div class="tablewrap">
       <table class="simple clickable">
-        <thead><tr><th></th><th>Rank</th><th>Contract</th><th>Value at the block</th><th>Exploited</th></tr></thead>
+        <thead><tr><th></th><th>Rank</th><th>Contract</th><th class="num">Value at the block</th><th>Exploited</th></tr></thead>
         <tbody>
           ${victims.map((v) => {
             const href = rowAttrs(v.address);
@@ -183,7 +183,7 @@ function replayCard(r) {
                   ? html`<span class="faint" title="${`No value counted for it in this list: one of ${num(v.zeroValueTies ?? 0)} rows with no value counted, ordered by address`}">no value counted</span>`
                   : '—'}</td>
               <td>${href ? html`<a class="rowlink" href="${href}">${v.label}</a>` : v.label}<div class="addr faint">${v.address}</div></td>
-              <td>${v.valueUsd != null ? usd(v.valueUsd) : '—'}${v.valueIncomplete ? html` <span class="badge warn" title="Part of its value did not answer at this block (a read, a price or a cap): it may be higher.">value incomplete</span>` : ''}</td>
+              <td class="num">${v.valueUsd != null ? usd(v.valueUsd) : '—'}${v.valueIncomplete ? html` <span class="badge warn" title="Part of its value did not answer at this block (a read, a price or a cap): it may be higher.">value incomplete</span>` : ''}</td>
               <td>${v.exploitedAt}</td>
             </tr>`;
           })}
@@ -193,7 +193,7 @@ function replayCard(r) {
     <h3 class="muted">Top of the list a responder would have had that morning</h3>
     <div class="tablewrap">
       <table class="simple clickable">
-        <thead><tr><th>#</th><th>Contract</th><th>Value</th><th>Match</th></tr></thead>
+        <thead><tr><th>#</th><th>Contract</th><th class="num">Value</th><th>Match</th></tr></thead>
         <tbody>
           ${(r.top ?? []).slice(0, 12).map((x) => {
             const href = rowAttrs(x.address);
@@ -204,7 +204,7 @@ function replayCard(r) {
                 ${victimSet.has(String(x.address).toLowerCase()) ? html`<span class="badge victim">exploited</span>` : ''}
                 <div class="addr faint">${x.address}</div>
               </td>
-              <td>${usd(x.totalUsd)}</td>
+              <td class="num">${usd(x.totalUsd)}</td>
               <td>${matchBadge(x.match)}</td>
             </tr>`;
           })}

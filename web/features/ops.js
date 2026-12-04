@@ -21,7 +21,7 @@ const EXPORT_FILE = /^(?:(?:contracts|features|files|deployments|valuations)\.(?
 const METHOD_ORDER = { get: 0, post: 1, put: 2, patch: 3, delete: 4 };
 const CC0_URL = 'https://creativecommons.org/publicdomain/zero/1.0/';
 
-registerView({ id: 'api', title: 'API and data', nav: 'API', order: 80, render });
+registerView({ id: 'api', title: 'API and data', nav: 'API', order: 80, group: 'data', icon: 'terminal', render });
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -496,6 +496,7 @@ function endpointBody(o, doc) {
   const rate = op['x-blast-rate-limit'];
   const auth = isPublicOp(op) ? 'no token needed' : op['x-blast-write'] ? 'admin token (when the server sets BLAST_ADMIN_TOKEN)' : 'API token (when the server sets BLAST_API_TOKEN)';
   return html`
+    ${op.summary ? html`<p class="ops-desc ops-lead">${op.summary}</p>` : ''}
     ${op.description ? html`<p class="ops-desc">${op.description}</p>` : ''}
     <dl class="ops-meta">
       <div><dt>Auth</dt><dd>${auth}</dd></div>
@@ -790,15 +791,21 @@ function exportCard(x, canManage) {
   ].filter((f) => f && EXPORT_FILE.test(String(f.file)));
   const chainIds = Array.isArray(x.filter?.chains) ? x.filter.chains : (x.chains ?? []).map((c) => c.chainId);
   const sensitive = Array.isArray(x.sensitive) ? x.sensitive.filter((p) => p in SENSITIVE_LABELS) : [];
+  // Each fact stays whole (.nw) and the dot after it ends its line, so a wrapped line starts with a fact, never a dot.
+  const facts = [
+    relTime(when),
+    String(x.format ?? '').toUpperCase(),
+    bytes(x.totalBytes),
+    Array.isArray(x.filter?.chains) ? html`${chainIds.map((c, i) => html`${i ? ' ' : ''}${chainBadge(c)}`)}` : 'every chain',
+    `schema v${x.schemaVersion}`,
+    `blast-radius ${x.version}`,
+    ...(x.consistent ? ['one snapshot'] : []),
+  ];
   return html`<article class="card ops-export" data-id="${x.id}">
     <header class="ops-export-head">
       <div>
         <h3 class="mono">${x.id}</h3>
-        <div class="faint" title="${dateTime(when)}">
-          ${relTime(when)} · ${String(x.format ?? '').toUpperCase()} · ${bytes(x.totalBytes)} ·
-          ${Array.isArray(x.filter?.chains) ? html`${chainIds.map((c) => chainBadge(c))}` : 'every chain'} · schema v${x.schemaVersion} · blast-radius
-          ${x.version}${x.consistent ? ' · one snapshot' : ''}
-        </div>
+        <div class="faint" title="${dateTime(when)}">${facts.map((f, i) => html`${i ? '\u00a0· ' : ''}<span class="nw">${f}</span>`)}</div>
         ${sensitive.length
           ? html`<div class="ops-sensitive">
               <span class="badge warn" title="Never served without a token, even when this instance publishes exports">not public</span>
@@ -966,8 +973,8 @@ function renderDoctor({ state, panel, token, signal }) {
         setHTML(
           out,
           html`<p class="ops-verdict ${r.ok ? 'ok' : 'bad'}">
-              ${r.ok ? 'No check failed.' : 'Some checks failed.'} ${num(r.counts?.fail ?? 0)} failed · ${num(r.counts?.warn ?? 0)} warnings · ${num(r.counts?.ok ?? 0)} ok ·
-              ${num(r.counts?.skip ?? 0)} skipped
+              ${r.ok ? 'No check failed.' : 'Some checks failed.'}
+              ${[`${num(r.counts?.fail ?? 0)}\u00a0failed`, `${num(r.counts?.warn ?? 0)}\u00a0warnings`, `${num(r.counts?.ok ?? 0)}\u00a0ok`, `${num(r.counts?.skip ?? 0)}\u00a0skipped`].join('\u00a0· ')}
             </p>
             <div class="tablewrap">
               <table class="simple ops-doctor">

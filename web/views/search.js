@@ -27,6 +27,7 @@ import {
   guard,
   html,
   isAddr,
+  keepShort,
   matchBadge,
   num,
   openContract,
@@ -70,7 +71,7 @@ const UNFETCHED_TEXT = { queued: 'queued, not fetched yet', fetching: 'being fet
 const SIGNATURE_KEYS = ['language', 'compiler', 'features', 'inherits', 'libraries', 'sourceRegex', 'nameRegex', 'sameCodeAs'];
 const FALLBACK_CHAINS = [{ id: 1, key: 'ethereum', name: 'Ethereum', short: 'ETH', indexed: 0 }];
 
-const freshUi = () => ({ sort: { key: 'rank', dir: 'asc' }, filter: { chain: '', match: '', minUsd: 0 }, page: 1, selected: new Set(), visible: [] });
+const freshUi = () => ({ sort: { key: 'rank', dir: 'asc' }, filter: { chain: '', match: '', minUsd: 0, minText: '' }, page: 1, selected: new Set(), visible: [] });
 
 /** Module state: survives leaving and re-entering the view. */
 const S = {
@@ -88,7 +89,7 @@ const S = {
   running: null,
   ui: freshUi(),
 };
-/** The mounted view: { el, form } (null when another view is shown). */
+/** The mounted view: { el, form, ro } (ro: the observer that fits the result actions; null when another view is shown). */
 let V = null;
 
 const rowKey = (r) => `${r.chainId}:${r.address}`;
@@ -128,7 +129,7 @@ registerResultColumn({
     html`${usd(r.totalUsd)}${r.valueIncomplete
         ? html` <span class="badge warn incomplete" title="${VALUE_GAP_TEXT[r.valueIncomplete] ?? VALUE_GAP_TEXT.read}">value incomplete</span>`
         : ''}<span class="assets"
-        >${[...(r.topAssets ?? []).map((a) => `${a.symbol} ${usd(a.usd)}${a.source ? ` (${a.source})` : ''}`), ...(r.tokenUsd > 0 ? [`issued ${usd(r.tokenUsd)}`] : [])].join(' · ')}</span
+        >${[...(r.topAssets ?? []).map((a) => `${a.symbol}\u00a0${usd(a.usd)}${a.source ? ` (${a.source})` : ''}`), ...(r.tokenUsd > 0 ? [`issued\u00a0${usd(r.tokenUsd)}`] : [])].join('\u00a0· ')}</span
       >`,
   sort: (a, b) => a.totalUsd - b.totalUsd || b.rank - a.rank,
 });
@@ -137,8 +138,8 @@ registerResultColumn({
   title: 'Why it matches',
   order: 40,
   className: 'match',
-  render: (r) => html`${matchBadge(r.match)}${r.language ? html`<span class="faint">${r.language} ${r.compilerVersion ?? ''}</span>` : ''}
-    <div class="ev">${(r.evidence ?? []).slice(0, 3).join(' · ')}</div>`,
+  render: (r) => html`${matchBadge(r.match)}${r.language ? html`<span class="faint">${r.language}\u00a0${r.compilerVersion ?? ''}</span>` : ''}
+    <div class="ev">${(r.evidence ?? []).slice(0, 3).map((t, i) => html`${i ? '\u00a0· ' : ''}${keepShort(t)}`)}</div>`,
   sort: (a, b) => (MATCH_ORDER.indexOf(a.match) + 1 || 99) - (MATCH_ORDER.indexOf(b.match) + 1 || 99) || a.rank - b.rank,
 });
 registerResultColumn({
@@ -190,6 +191,8 @@ registerResultAction({
   enabled: (_r, sel) => sel.length > 0,
   run: (r, sel) => downloadText(`blast-radius-${r.commitment?.id ?? 'rows'}-selected.csv`, rowsCsv(r, sel), 'text/csv;charset=utf-8'),
 });
+/** Actions on the selected rows: they show, with the count, once a row is selected (as a mail client's bulk actions do). */
+const BULK_ACTIONS = new Set(['core:copy-addresses', 'core:csv-selected']);
 
 const MAX_EXTRA_COLUMNS = 60;
 
@@ -255,11 +258,21 @@ export function rowsCsv(r, rows) {
 
 /* ------------------------------------------------------------------ view */
 
-registerView({ id: 'search', title: 'Search', nav: 'Search', order: 10, render });
+registerView({ id: 'search', title: 'Search', nav: 'Search', order: 10, group: 'search', icon: 'search', render });
 
 function render(el, params) {
-  V = { el, form: null };
+  V = { el, form: null, ro: null };
   const mine = V;
+  const closeMenus = (e) => {
+    for (const m of $$('[data-moremenu][open]', el)) if (!m.contains(e.target)) m.open = false;
+  };
+  // Escape closes an open "More" menu wherever focus is (on the page body after a Safari click too); the results' own
+  // handler runs first and returns focus to "More" when it was in the menu.
+  const escMenus = (e) => {
+    if (e.key === 'Escape') for (const m of $$('[data-moremenu][open]', el)) m.open = false;
+  };
+  document.addEventListener('click', closeMenus);
+  document.addEventListener('keydown', escMenus);
   setHTML(el, layout());
   V.form = $('#qform', el);
 
@@ -309,6 +322,9 @@ function render(el, params) {
   if (S.running && !linked) setRunning(true);
 
   return () => {
+    document.removeEventListener('keydown', escMenus);
+    document.removeEventListener('click', closeMenus);
+    mine.ro?.disconnect();
     if (V !== mine) return;
     S.draft = readForm().q;
     V = null;
@@ -350,25 +366,25 @@ function layout() {
             /></label>
           </div>
           <div class="field">
-            <span class="lbl" id="features-lbl">Code features <small>all must be present · at most ${FORM_LIMITS.features.items}</small></span>
+            <span class="lbl" id="features-lbl">Code features <small>press Enter to add each&nbsp;· all must be present&nbsp;· at&nbsp;most&nbsp;${FORM_LIMITS.features.items}</small></span>
             <div class="chips" id="feature-chips"></div>
             <input
               id="feature-input"
               list="feature-list"
               data-suggest="features"
               aria-labelledby="features-lbl"
-              placeholder="Add a feature and press Enter, e.g. vy:nonreentrant-shared-key"
+              placeholder="vy:nonreentrant-shared-key"
               spellcheck="false"
               maxlength="${FORM_LIMITS.features.length}"
             />
             <datalist id="feature-list">${codeFeatures().map((f) => html`<option value="${f.id}">${f.label}</option>`)}</datalist>
           </div>
           <label class="field"
-            ><span class="lbl">Inherits <small>one per line · use | for alternatives · at most ${FORM_LIMITS.inherits.items} lines</small></span
+            ><span class="lbl">Inherits <small>one per line&nbsp;· use | for alternatives&nbsp;· at&nbsp;most&nbsp;${FORM_LIMITS.inherits.items}&nbsp;lines</small></span
             ><textarea name="inherits" data-suggest="inherits" data-suggest-kind="inherits" rows="2" placeholder="ERC2771Context|ERC2771ContextUpgradeable&#10;Multicall|MulticallUpgradeable" spellcheck="false"></textarea
           ></label>
           <div class="field">
-            <span class="lbl">Library file and version <small>e.g. utils/Multicall.sol with &lt;4.9.4 · at most ${FORM_LIMITS.libraries.items}</small></span>
+            <span class="lbl">Library file and version <small>e.g. utils/Multicall.sol with &lt;4.9.4&nbsp;· at&nbsp;most&nbsp;${FORM_LIMITS.libraries.items}</small></span>
             <div id="libs"></div>
             <button type="button" class="link" id="add-lib">+ Add a library condition</button>
           </div>
@@ -389,8 +405,8 @@ function layout() {
           </div>
           <p class="hint">
             Finds every deployment running the same code as this contract, on every chain you pick: identical verified source, byte-identical bytecode, and every
-            clone or proxy of its implementation. Addresses that aren't indexed yet are fetched first, on the chain it lives on (with several chains picked, you
-            are asked which one).
+            clone or proxy of its implementation. With "Any picked chain" it is looked up where it has code. Addresses that aren't indexed yet are fetched
+            first, on the chain it lives on (with several chains picked, you are asked which one).
           </p>
           <div class="xfields" data-xfields="example"></div>
         </div>
@@ -461,7 +477,7 @@ function renderChainPicker() {
   );
   setHTML(
     $('#samecodechain', V.el),
-    html`<option value="">Any picked chain (where it has code)</option>${chainList().map((c) => html`<option value="${c.id}">${c.name}</option>`)}`,
+    html`<option value="">Any picked chain</option>${chainList().map((c) => html`<option value="${c.id}">${c.name}</option>`)}`,
   );
 }
 
@@ -944,7 +960,7 @@ function setRunning(on) {
   setHTML(ticker, html`<span class="spinner"></span>${secs >= 2 ? `${secs} s` : ''}${counted}`);
 }
 
-/** One sentence for screen readers (#search-announce): a search finished, the sort or page changed. */
+/** One sentence for screen readers (#search-announce): a search finished, the sort or page changed, a filter changed the rows. */
 function announce(text) {
   const el = V && $('#search-announce', V.el);
   if (!el) return;
@@ -1210,7 +1226,7 @@ async function renderPresets() {
     html`${S.presets.map(
       (p) => html`<div class="preset">
         <h3>${p.title}</h3>
-        <span class="date">${p.date} · ${(p.query?.chains ?? [1]).map((c) => chainBadge(c))}</span>
+        <span class="date">${p.date} · ${(p.query?.chains ?? [1]).map((c, i) => html`${i ? ' ' : ''}${chainBadge(c)}`)}</span>
         <p>${p.summary}</p>
         ${(p.sources ?? []).length
           ? html`<div class="sources">
@@ -1290,6 +1306,9 @@ function renderResults() {
   const kinds = MATCH_ORDER.filter((k) => rows.some((x) => x.match === k)).concat([...new Set(rows.map((x) => x.match))].filter((k) => !MATCH_ORDER.includes(k)));
   const chainsInRows = [...new Set(rows.map((x) => x.chainId))];
   const actions = resultActions();
+  // The filter survives leaving the view and coming back: the controls are drawn with the values that are applied.
+  const f = S.ui.filter;
+  const filtered = !!(f.chain || f.match || f.minText.trim());
   // Some values incomplete: the total is a lower bound, and the card says so (not only the notes below).
   const gaps = incompleteValues(r);
   const gapsTitle = `Some values did not answer this time (a balance or supply read, a price, or a valuation adapter), so the total is at least this much${
@@ -1387,8 +1406,9 @@ function renderResults() {
           <button class="ghost" type="button" data-sharelink>Copy share link</button>
           <span class="spacer"></span>
           ${cid
-            ? html`<a class="ghost" href="/api/commitments/${cid}.csv">Export CSV</a>
-                <a class="ghost" href="/api/commitments/${cid}.json">Export JSON</a>`
+            ? html`<span class="exports"
+                ><a class="ghost" href="/api/commitments/${cid}.csv">Export CSV</a> <a class="ghost" href="/api/commitments/${cid}.json">Export JSON</a></span
+              >`
             : ''}
         </div>
       </div>
@@ -1401,7 +1421,7 @@ function renderResults() {
                       >Chain
                       <select data-filter="chain">
                         <option value="">All chains</option>
-                        ${chainsInRows.map((c) => html`<option value="${c}">${chainName(c)}</option>`)}
+                        ${chainsInRows.map((c) => html`<option value="${c}" ${String(c) === f.chain ? raw('selected') : ''}>${chainName(c)}</option>`)}
                       </select></label
                     >`
                   : ''}
@@ -1409,20 +1429,32 @@ function renderResults() {
                   >Match
                   <select data-filter="match">
                     <option value="">Any</option>
-                    ${kinds.map((k) => html`<option value="${k}">${MATCH_LABELS[k] ?? k}</option>`)}
+                    ${kinds.map((k) => html`<option value="${k}" ${k === f.match ? raw('selected') : ''}>${MATCH_LABELS[k] ?? k}</option>`)}
                   </select></label
                 >
-                <label class="mini">Min value <input data-filter="minUsd" inputmode="decimal" placeholder="e.g. 10k" size="7" spellcheck="false" /></label>
-                <button type="button" class="link" data-clear-filters>Clear filters</button>
+                <label class="mini"
+                  >Min value
+                  <input data-filter="minUsd" inputmode="decimal" placeholder="e.g. 10k" size="7" spellcheck="false" value="${f.minText}" ${f.minText.trim() && parseUsd(f.minText) === null
+                    ? raw('aria-invalid="true"')
+                    : ''}
+                /></label>
+                <button type="button" class="link" data-clear-filters ${filtered ? '' : raw('hidden')}>Clear filters</button>
               </div>
-              <div class="tactions">
+              <div class="tactions resactions" data-tactions>
                 <span class="selcount muted" id="selcount"></span>
-                ${actions.map((a) => html`<button type="button" class="ghost" data-action="${a.id}" title="${a.title ?? ''}" disabled>${typeof a.label === 'string' ? a.label : a.id}</button>`)}
+                ${actions.map(
+                  (a) =>
+                    html`<button type="button" class="ghost" data-action="${a.id}" title="${a.title ?? ''}" ${BULK_ACTIONS.has(a.id) ? html`hidden` : ''} disabled>${typeof a.label === 'string' ? a.label : a.id}</button>`,
+                )}
+                <details class="moremenu" data-moremenu hidden>
+                  <summary class="ghost">More<span class="sr-only"> actions</span></summary>
+                  <div class="menu"></div>
+                </details>
               </div>
             </div>
             <div class="selnote" id="selnote" hidden></div>
             <div class="tablewrap">
-              <table class="results">
+              <table class="results ${chainsInRows.length > 1 ? 'multichain' : ''}">
                 <thead id="thead"></thead>
                 <tbody id="tbody"></tbody>
               </table>
@@ -1444,6 +1476,23 @@ function renderResults() {
   if (!host.dataset.wired) {
     wireResults(host);
     host.dataset.wired = '1';
+  }
+  V.ro?.disconnect();
+  const line = $('[data-tactions]', host);
+  if (line && typeof ResizeObserver === 'function') {
+    // The line's width, and what stays in it: text spacing set by the reader widens the buttons, not the line. The
+    // first action can go under "More" once a selection shows the bulk actions, so "More" and the count are watched too.
+    const first = $$('[data-action]', line).find((b) => !b.hidden);
+    const watched = [first, $('[data-moremenu] > summary', line), $('#selcount', line)].filter(Boolean);
+    let key = '';
+    V.ro = new ResizeObserver(() => {
+      const k = [line.clientWidth, ...watched.map((e) => e.offsetWidth)].map(Math.round).join(':');
+      if (k === key) return;
+      key = k;
+      fitActions();
+    });
+    V.ro.observe(line);
+    for (const e of watched) V.ro.observe(e);
   }
   if (!rows.length) return;
   S.ui.visible = computeVisible();
@@ -1523,7 +1572,8 @@ function rowHtml(r) {
 }
 
 function renderBody() {
-  const tbody = $('#tbody', V.el);
+  // (a filter typed just before leaving the page lands here after the view is gone)
+  const tbody = V && $('#tbody', V.el);
   if (!tbody) return;
   const all = S.result?.results?.length ?? 0;
   const vis = S.ui.visible.length;
@@ -1545,11 +1595,15 @@ function renderBody() {
   setHTML(
     $('#pager', V.el),
     pages > 1
-      ? html`<button type="button" class="ghost" data-page="first" ${p === 1 ? raw('disabled') : ''} aria-label="First page">«</button>
-          <button type="button" class="ghost" data-page="prev" ${p === 1 ? raw('disabled') : ''}>‹ Previous</button>
+      ? html`<span class="pgrp"
+            ><button type="button" class="ghost" data-page="first" ${p === 1 ? raw('disabled') : ''} aria-label="First page">«</button>
+            <button type="button" class="ghost" data-page="prev" ${p === 1 ? raw('disabled') : ''}>‹ Previous</button></span
+          >
           <span class="pageof" tabindex="-1">Page ${p} of ${pages}</span>
-          <button type="button" class="ghost" data-page="next" ${p === pages ? raw('disabled') : ''}>Next ›</button>
-          <button type="button" class="ghost" data-page="last" ${p === pages ? raw('disabled') : ''} aria-label="Last page">»</button>`
+          <span class="pgrp"
+            ><button type="button" class="ghost" data-page="next" ${p === pages ? raw('disabled') : ''}>Next ›</button>
+            <button type="button" class="ghost" data-page="last" ${p === pages ? raw('disabled') : ''} aria-label="Last page">»</button></span
+          >`
       : '',
   );
   syncSelection();
@@ -1595,8 +1649,10 @@ function syncSelection() {
     if (!a || b.classList.contains('busy')) continue;
     const enabled = a.enabled ? guard(`result action ${a.id} enabled()`, () => !!a.enabled(S.result, rows), false) : true;
     b.disabled = !enabled;
+    if (BULK_ACTIONS.has(a.id)) b.hidden = !enabled;
     if (typeof a.label === 'function') b.textContent = String(guard(`result action ${a.id} label()`, () => a.label(S.result, rows), a.id));
   }
+  fitActions();
   store.set('selection', rows);
   emit('selection', rows);
 }
@@ -1609,12 +1665,21 @@ function setSelected(keys, on) {
   syncSelection();
 }
 
+/** "Clear filters" in the toolbar shows only while a filter control holds a value. */
+function syncClearFilters(host) {
+  const clear = $('.filters [data-clear-filters]', host);
+  if (clear) clear.hidden = !($$('select[data-filter]', host).some((s) => s.value) || $('input[data-filter="minUsd"]', host)?.value.trim());
+}
+
 function setFilter(patch) {
   Object.assign(S.ui.filter, patch);
   S.ui.selected.clear();
   S.ui.page = 1;
   S.ui.visible = computeVisible();
   renderBody();
+  // the row count under the table is not a live region: say what the filter did
+  const all = S.result?.results?.length ?? 0;
+  announce(S.ui.visible.length < all ? `${num(S.ui.visible.length)} of ${num(all)} rows match the filters.` : `All ${num(all)} rows shown.`);
 }
 
 function openRow(key) {
@@ -1622,11 +1687,65 @@ function openRow(key) {
   openContract(Number(key.slice(0, i)), key.slice(i + 1));
 }
 
+/**
+ * The result actions stay on one line: those that do not fit go, in their order, under "More" at its end (a wrapped
+ * line would leave a button alone under the others). Runs when the line is drawn or resized and when a label changes.
+ */
+function fitActions() {
+  const row = V && $('[data-tactions]', V.el);
+  const more = row && $('[data-moremenu]', row);
+  if (!more) return;
+  const menu = $('.menu', more);
+  const ids = resultActions().map((a) => a.id);
+  const buttons = $$('[data-action]', row).sort((x, y) => ids.indexOf(x.dataset.action) - ids.indexOf(y.dataset.action));
+  // Moving the focused button out of the document and back drops focus to the page: move only what is out of place,
+  // and put focus back where it was (or on "More" when its button went under the closed menu).
+  const active = row.contains(document.activeElement) ? document.activeElement : null;
+  const inMenu = !!active && more.contains(active);
+  let next = more;
+  for (const b of [...buttons].reverse()) {
+    if (b.parentElement !== row || b.nextElementSibling !== next) row.insertBefore(b, next);
+    next = b;
+  }
+  more.hidden = true;
+  if (row.scrollWidth <= row.clientWidth + 1) more.open = false;
+  else {
+    more.hidden = false;
+    const shown = buttons.filter((b) => !b.hidden);
+    while (row.scrollWidth > row.clientWidth + 1 && shown.length) menu.prepend(shown.pop());
+    if (!$('.menu > [data-action]:not([hidden])', more)) {
+      more.hidden = true;
+      more.open = false;
+    }
+    // The menu opens under its button, toward the side with room.
+    const r = row.getBoundingClientRect();
+    const m = more.getBoundingClientRect();
+    more.classList.toggle('end', m.left + m.width / 2 > r.left + r.width / 2);
+  }
+  if (active?.isConnected) {
+    // (a hidden "More" keeps focus until the next frame, so this asks where focus should be, not whether it was lost)
+    const closed = active.closest('[data-moremenu]:not([open])');
+    const to = !closed ? active : closed.hidden ? buttons.filter((b) => !b.hidden && b.parentElement === row).pop() : $('summary', closed);
+    if (to && to !== document.activeElement) to.focus({ preventScroll: true });
+  }
+  // Focus that was in the open menu and is now on a button of the line (a wider window) closes it, as focus leaving it
+  // does: left open, it covers the table header with focus outside it.
+  if (inMenu && more.open && !more.contains(active)) more.open = false;
+}
+
+/** Focus an action's button, or "More" when the button is in the closed menu. */
+function focusAction(id) {
+  const b = V && $(`[data-action="${CSS.escape(id)}"]`, V.el);
+  const menu = b?.closest('[data-moremenu]');
+  (menu && !menu.open ? $('summary', menu) : b)?.focus({ preventScroll: true });
+}
+
 async function runAction(b) {
   const a = resultActions().find((x) => x.id === b.dataset.action);
   if (!a || !S.result || b.classList.contains('busy') || b.disabled) return;
   // Busy, not disabled: a dialog the action opens returns focus to its opener when it closes, and a disabled
   // opener would drop it to the page instead.
+  b.closest('[data-moremenu]')?.removeAttribute('open'); // a menu item closes its menu
   b.classList.add('busy');
   b.setAttribute('aria-disabled', 'true');
   try {
@@ -1642,7 +1761,7 @@ async function runAction(b) {
     else syncSelection();
     // Focus lost to the page (the action's dialog closed, or the toolbar was redrawn): back to the action's button.
     const lost = !document.activeElement || document.activeElement === document.body;
-    if (lost && V) $(`[data-action="${CSS.escape(a.id)}"]`, V.el)?.focus({ preventScroll: true });
+    if (lost && V) focusAction(a.id);
   }
 }
 
@@ -1689,8 +1808,10 @@ function wireResults(host) {
         mi.value = '';
         mi.removeAttribute('aria-invalid');
       }
-      setFilter({ chain: '', match: '', minUsd: 0 });
-      if (!t.isConnected) $('[data-filter]', host)?.focus(); // the "no row matches" line it was in is gone
+      clearTimeout(minTimer);
+      setFilter({ chain: '', match: '', minUsd: 0, minText: '' });
+      syncClearFilters(host);
+      $('[data-filter]', host)?.focus(); // the button pressed is hidden now (or gone, with the "no row matches" line)
       return;
     }
     // The selection note is redrawn: move focus to what replaced the button that was pressed.
@@ -1717,21 +1838,41 @@ function wireResults(host) {
     if (!S.result) return;
     if (t.matches('input[data-sel]')) return setSelected([t.dataset.sel], t.checked);
     if (t.id === 'selpage') return setSelected(pageRows().map(rowKey), t.checked);
-    if (t.matches('select[data-filter]')) return setFilter({ [t.dataset.filter]: t.value });
+    if (t.matches('select[data-filter]')) {
+      setFilter({ [t.dataset.filter]: t.value });
+      return syncClearFilters(host);
+    }
   });
   host.addEventListener('input', (e) => {
     const t = e.target;
     if (!t.matches('input[data-filter="minUsd"]')) return;
+    S.ui.filter.minText = t.value;
+    syncClearFilters(host);
     clearTimeout(minTimer);
     minTimer = setTimeout(() => {
       const v = t.value.trim() ? parseUsd(t.value) : 0;
-      if (v === null) return t.setAttribute('aria-invalid', 'true');
+      if (v === null) {
+        t.setAttribute('aria-invalid', 'true');
+        return announce('Min value not understood: use a number such as 10k or 2.5M.');
+      }
       t.removeAttribute('aria-invalid');
       setFilter({ minUsd: v });
     }, 250);
   });
+  // Keyboard focus leaving the open "More" menu (Tab past its last item) closes it, as Escape and a click outside do:
+  // open, it covers the table header's next focus stops. Focus dropped to nowhere (relatedTarget null: Safari blurs a
+  // pressed button, fitActions moves nodes) leaves it open.
+  host.addEventListener('focusout', (e) => {
+    const m = e.target instanceof Element ? e.target.closest('[data-moremenu][open]') : null;
+    if (m && e.relatedTarget instanceof Node && !m.contains(e.relatedTarget)) m.open = false;
+  });
   host.addEventListener('keydown', (e) => {
     const t = e.target;
+    const menu = e.key === 'Escape' && t instanceof Element ? t.closest('[data-moremenu][open]') : null;
+    if (menu) {
+      menu.open = false;
+      return $('summary', menu).focus();
+    }
     if (!(t instanceof HTMLElement) || !t.matches('#tbody tr[data-key]')) return;
     if (e.key === 'Enter') {
       e.preventDefault();

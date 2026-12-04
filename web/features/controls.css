@@ -28,14 +28,47 @@ td.ctl-col .badge { margin: 4px 0 0 10px; }
   border: 1px solid color-mix(in srgb, var(--ctl, var(--muted)) 38%, transparent);
 }
 
-/* search field */
-fieldset.ctl-field { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 0; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+/* search field: label-over-select cells, framed like the form's "Measure value at risk" group (inline label + select
+   pairs wrapped unevenly). The layout follows the field's own width, beside the sidebar or not: one row, the owner's
+   cell wider for its long options; narrower, the owner over the three yes/no cells; narrower still (small phones), the
+   owner over three rows of label and select, so a cell is never narrower than its label ("Upgradeable"). */
+.xfield[data-field='controls:filter'] { container: ctl-field / inline-size; }
+fieldset.ctl-field {
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 14px 14px; margin: 0;
+  display: grid; grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); gap: 12px 14px; align-items: end;
+}
 fieldset.ctl-field legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
 fieldset.ctl-field legend small { font-weight: 400; color: var(--faint); margin-left: 6px; }
+fieldset.ctl-field label.mini { display: grid; gap: 5px; min-width: 0; }
+/* a full-height field (label.mini makes it 32 px) with the form's 14 px text */
+fieldset.ctl-field label.mini select { width: 100%; min-height: var(--control-h); padding: 6px 10px; font-size: 14px; }
+@container ctl-field (max-width: 519.98px) {
+  fieldset.ctl-field { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  fieldset.ctl-field label.mini:first-of-type { grid-column: 1 / -1; }
+}
+@container ctl-field (max-width: 299.98px) {
+  fieldset.ctl-field { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  fieldset.ctl-field label.mini:not(:first-of-type) { grid-template-columns: minmax(0, 1fr) 7rem; align-items: center; column-gap: 12px; }
+  /* the note under the title, whole (it no longer fits beside it) */
+  fieldset.ctl-field legend small { display: block; margin-left: 0; }
+}
+/* 16 px on phones, so iOS does not zoom in when a select takes focus (this rule's 14 px outranks style.css's), and
+   40 px tall like the search form's other phone fields */
+@media (max-width: 640px) {
+  fieldset.ctl-field label.mini select { font-size: 16px; min-height: 40px; }
+}
 
 /* drawer section */
 .ctl-at { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; }
 .ctl-at input[name='ctl-block'] { width: 140px; padding: 5px 8px; }
+/* as tall as the block field beside them (on phones style.css makes them 40 px, a touch target) */
+@media (min-width: 641px) { .ctl-at .ghost { min-height: var(--control-h); } }
+/* Phones: Now, At block and the block field on one line, Show and Refresh together on the next (never Refresh alone) */
+@media (max-width: 640px) {
+  .ctl-at { row-gap: 0; }
+  .ctl-at::after { content: ''; flex-basis: 100%; order: 1; }
+  .ctl-at .ghost { order: 2; margin-top: 8px; }
+}
 .ctl-body { margin-top: 10px; }
 .ctl-headline { margin: 8px 0 2px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ctl-kv { margin-top: 10px; }
@@ -61,13 +94,12 @@ fieldset.ctl-field legend small { font-weight: 400; color: var(--faint); margin-
 /* triage dialog */
 dialog.ctl-dialog {
   width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text);
-  box-shadow: var(--shadow); padding: 18px 20px 20px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--panel); color: var(--text);
+  box-shadow: var(--shadow-lg); padding: 18px 20px 20px;
 }
-dialog.ctl-dialog::backdrop { background: rgb(0 0 0 / 35%); }
 .ctl-dhead { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
 .ctl-dhead h2 { font-size: 18px; flex: 1; }
-.ctl-dhead .icon-btn { padding: 3px 9px; }
+.ctl-dhead .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; }
 .ctl-dbody { overflow-x: auto; }
 .ctl-triage td { vertical-align: top; }
 .ctl-bar { display: inline-block; width: 110px; height: 8px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; vertical-align: middle; margin-right: 6px; }
@@ -75,3 +107,14 @@ dialog.ctl-dialog::backdrop { background: rgb(0 0 0 / 35%); }
 .ctl-h { font-size: 13px; margin: 18px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .ctl-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .ctl-missing p { margin: 0; flex-basis: 100%; }
+/* Phones: narrower margins (the browser's own dialog:modal max-width would keep 17 px), more of the table in view (it
+   scrolls sideways in its .tablewrap), and footer buttons that fill the row (style.css makes them 40 px tall) */
+@media (max-width: 640px) {
+  dialog.ctl-dialog { width: calc(100vw - 24px); max-width: calc(100vw - 24px); padding: 16px; }
+  .ctl-bar { width: 64px; }
+  dialog.ctl-dialog > .row-actions > * { flex: 1 1 auto; justify-content: center; }
+}
+/* where the three do not fit on one line (about 386 px), one under the other rather than two and a lone Close */
+@media (max-width: 385.98px) {
+  dialog.ctl-dialog > .row-actions { flex-direction: column; align-items: stretch; }
+}

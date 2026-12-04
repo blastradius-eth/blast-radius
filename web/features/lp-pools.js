@@ -1,7 +1,7 @@
 import { registerView, replaceRoute } from '../lib.js';
 import { mountPublicPoolRanking } from './lp-pools/panel.js';
 
-registerView({ id: 'lp-pools', title: 'Public LP ranking', nav: 'LP Pools', order: 18, render });
+registerView({ id: 'lp-pools', title: 'Public LP ranking', nav: 'LP Pools', order: 19, group: 'monitor', icon: 'droplet', render });
 
 function render(el, { query }) {
   return mountPublicPoolRanking(el, {

@@ -68,8 +68,8 @@ addStylesheet(new URL('./watch.css', import.meta.url));
 const ID = /^\d{1,12}$/;
 const PAGE_SIZE = 50;
 
-registerView({ id: 'watch', title: 'Watch', nav: 'Watch', order: 17, render: renderWatch });
-registerView({ id: 'watch-alerts', title: 'Alerts', nav: 'Alerts', order: 18, render: renderAlerts });
+registerView({ id: 'watch', title: 'Watch', nav: 'Watch', order: 17, group: 'monitor', icon: 'eye', render: renderWatch });
+registerView({ id: 'watch-alerts', title: 'Alerts', nav: 'Alerts', order: 18, group: 'monitor', icon: 'bell', render: renderAlerts });
 
 registerNavBadge({
   id: 'watch:unread',
@@ -515,12 +515,12 @@ function listRow(w) {
   return html`<tr data-list="${w.id}">
       <td class="watch-namecell">
         <b>${w.name}</b>
-        <div class="mono small muted watch-sum">${w.summary}</div>
+        <div class="mono small muted watch-sum">${String(w.summary ?? '').replaceAll(' · ', '\u00a0· ')}</div>
         <div class="watch-meta">
-          ${w.chains.map((c) => chainBadge(c))} <span class="faint small">every ${w.interval}</span>
-          ${w.rules.minUsd ? html`<span class="faint small">· new ≥ ${usd(w.rules.minUsd)}</span>` : ''}
+          ${w.chains.map((c) => chainBadge(c))} <span class="faint small wm-fact">every ${w.interval}</span>
+          ${w.rules.minUsd ? html`<span class="faint small wm-fact">new ≥ ${usd(w.rules.minUsd)}</span>` : ''}
           ${w.baselinePartial ? html`<span class="badge warn" title="every run so far was a partial list (a regex scan hit its time budget): new matches are alerted only for contracts indexed since">baseline partial</span>` : ''}
-          ${hookNames.length ? html`<span class="faint small">· webhooks: ${hookNames.join(', ')}</span>` : ''}
+          ${hookNames.length ? html`<span class="faint small wm-fact">webhooks: ${hookNames.join(', ')}</span>` : ''}
         </div>
       </td>
       <td>
@@ -581,7 +581,7 @@ function runsTable(id) {
           <td class="num">${r.deployments === null ? '—' : num(r.deployments)}</td>
           <td class="num">${r.totalUsd === null ? '—' : usd(r.totalUsd)}</td>
           <td>
-            ${runChanges(r.summary, r.status)}${r.summary?.alerts ? html` <span class="faint small">(${plural(r.summary.alerts, 'alert')})</span>` : ''}
+            ${runChanges(r.summary, r.status) || html`<span class="faint">—</span>`}${r.summary?.alerts ? html` <span class="faint small">(${plural(r.summary.alerts, 'alert')})</span>` : ''}
             ${runHeld(r.summary)
               ? html`<div class="faint small watch-held" title="An incomplete value is a lower bound. A run asks again for the parts that did not answer (passes). A drop alerts when the new value has every part the reference had; otherwise it is held, and alerted anyway after 2 runs in a row."
                   >${runHeld(r.summary)}</div>`

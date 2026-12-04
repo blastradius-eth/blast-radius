@@ -133,7 +133,10 @@ function caseDialog({ heading, intro, title = '', severity = 'medium', summary =
     setHTML(
       dlg,
       html`<form class="cases-dlg-form" novalidate>
-        <h2 id="cases-dlg-title">${heading}</h2>
+        <div class="cases-dhead">
+          <h2 id="cases-dlg-title">${heading}</h2>
+          <button type="button" class="icon-btn" data-cancel aria-label="Close">✕</button>
+        </div>
         ${intro ? html`<p class="muted small">${intro}</p>` : ''}
         <label class="field"><span class="lbl">Title</span><input name="cases-title" type="text" maxlength="200" autocomplete="off" required /></label>
         <div class="cases-dlg-row">
@@ -149,10 +152,10 @@ function caseDialog({ heading, intro, title = '', severity = 'medium', summary =
           ><span class="lbl">Summary <small>private: never published, not even after disclosure</small></span
           ><textarea name="cases-summary" rows="5" maxlength="20000" spellcheck="true"></textarea
         ></label>
-        <p class="err cases-dlg-err" role="alert" hidden></p>
-        <div class="cases-dlg-actions">
-          <button type="button" class="ghost" data-cancel>Cancel</button>
+        <p class="err cases-dlg-err" id="cases-dlg-err" role="alert" hidden></p>
+        <div class="row-actions">
           <button type="submit" class="primary">${submitLabel}</button>
+          <button type="button" class="ghost" data-cancel>Cancel</button>
         </div>
       </form>`,
     );
@@ -167,14 +170,27 @@ function caseDialog({ heading, intro, title = '', severity = 'medium', summary =
       resolve();
     };
     dlg.addEventListener('close', done, { once: true });
-    $('[data-cancel]', dlg).addEventListener('click', () => dlg.close());
+    // Cancel and the ✕ in the header both close it (the app's other dialogs: [primary] [Cancel], with a ✕).
+    dlg.addEventListener('click', (e) => {
+      if (e.target instanceof Element && e.target.closest('[data-cancel]')) dlg.close();
+    });
+    // An empty title marks the field invalid (described by the message) until the user types in it; every dialog is
+    // built afresh, so a reopened one starts unmarked.
+    const titleField = form.elements['cases-title'];
+    titleField.addEventListener('input', () => {
+      if (titleField.getAttribute('aria-describedby') === err.id) err.hidden = true; // its message goes with the mark
+      titleField.removeAttribute('aria-invalid');
+      titleField.removeAttribute('aria-describedby');
+    });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const t = form.elements['cases-title'].value.trim();
+      const t = titleField.value.trim();
       if (!t) {
         err.hidden = false;
         err.textContent = 'Give the case a title.';
-        form.elements['cases-title'].focus();
+        titleField.setAttribute('aria-invalid', 'true');
+        titleField.setAttribute('aria-describedby', err.id);
+        titleField.focus();
         return;
       }
       const embargoRaw = form.elements['cases-embargo'].value;
@@ -283,6 +299,8 @@ registerView({
   title: 'Cases',
   nav: 'Cases',
   order: 15,
+  group: 'investigate',
+  icon: 'folder',
   render: (el, params) => (params.rest[0] ? renderCase(el, params.rest[0]) : renderList(el, params.query)),
 });
 

@@ -36,16 +36,63 @@ details.sf-more p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .sf-vstatus:focus { outline: none; }
 
 /* The Sourcify view (#/sourcify): today's budgets and discovery per chain. */
-.sf-budget p { margin: 0; overflow-wrap: anywhere; }
-.sf-disc-wrap { overflow-x: auto; margin-top: 10px; }
-.sf-disc td { vertical-align: top; overflow-wrap: anywhere; }
-.sf-disc-acts { white-space: nowrap; }
-.sf-disc-acts button + button { margin-left: 4px; }
+.sf-budget { padding: 12px 16px; }
+.sf-budget p { margin: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sf-budget p b { color: var(--text); }
+/* the chain table is a card too (it would scroll inside it if it ever had to); a size container, so the table stacks by
+   the room the card has, not by the screen's width (the sidebar takes 244 px from 1100 px up) */
+.sf-disc-wrap {
+  position: relative; overflow-x: auto; margin-top: 14px; container: sf-disc / inline-size;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.sf-disc-wrap .sf-disc :is(th, td) { padding: 10px 14px; }
+.sf-disc th { vertical-align: bottom; }
+/* break-word, not anywhere: words stay whole, so no column is squeezed to a letter a line */
+.sf-disc td { vertical-align: middle; overflow-wrap: break-word; }
+/* the waiting count is a number column */
+.sf-disc :is(th, td):nth-child(4) { text-align: right; font-variant-numeric: tabular-nums; }
+.sf-disc-acts { white-space: nowrap; text-align: right; }
+.sf-disc-acts button + button { margin-left: 8px; }
+
+/* A card narrower than the table reads well in (at 800 px it already squeezes its cells to four lines and its last
+   header to three; under 615 px it scrolled): a block per chain, the chain and its two buttons on top, the three
+   columns as labelled values under them. The header row stays for screen readers; the labels have empty alternative
+   text, so they are not read twice. */
+@container sf-disc (width <= 800px) {
+  .sf-disc, .sf-disc tbody { display: block; }
+  .sf-disc thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .sf-disc tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-areas: 'chain acts acts' 'newest backfill waiting';
+    gap: 10px 16px; padding: 14px 16px;
+  }
+  .sf-disc tr + tr { border-top: 1px solid var(--border); }
+  .sf-disc-wrap .sf-disc td, .sf-disc-wrap .sf-disc td:nth-child(4) { display: block; min-width: 0; padding: 0; border: 0; text-align: left; }
+  .sf-disc td:nth-child(1) { grid-area: chain; align-self: center; }
+  .sf-disc td:nth-child(2) { grid-area: newest; }
+  .sf-disc td:nth-child(3) { grid-area: backfill; }
+  .sf-disc td:nth-child(4) { grid-area: waiting; }
+  .sf-disc-wrap .sf-disc td.sf-disc-acts { grid-area: acts; justify-self: end; }
+  .sf-disc td:empty { display: none; }
+  .sf-disc td::before { display: block; margin-bottom: 2px; font-size: 12px; font-weight: 620; color: var(--muted); }
+  .sf-disc td:nth-child(2)::before { content: 'Newest walk'; content: 'Newest walk' / ''; }
+  .sf-disc td:nth-child(3)::before { content: 'Backfill'; content: 'Backfill' / ''; }
+  .sf-disc td:nth-child(4)::before { content: 'Waiting for a Sourcify check'; content: 'Waiting for a Sourcify check' / ''; }
+}
+/* phone-sized: one column, the two buttons side by side in equal halves at touch height */
+@container sf-disc (width <= 480px) {
+  /* in the order of the cells (no named areas: an empty, hidden cell leaves no gap behind) */
+  .sf-disc tr { grid-template-columns: minmax(0, 1fr); grid-template-areas: none; padding: 14px; }
+  .sf-disc-wrap .sf-disc td, .sf-disc-wrap .sf-disc td:nth-child(n) { grid-area: auto; }
+  /* one under the other where a half is too narrow for "Discover newest" on one line */
+  .sf-disc-wrap .sf-disc td.sf-disc-acts {
+    display: grid; grid-area: auto; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); gap: 8px; justify-self: stretch; white-space: normal;
+  }
+  /* inside a table cell, so the app's 40 px phone buttons (not in cells) do not reach them */
+  .sf-disc-acts button { justify-content: center; min-height: 40px; white-space: normal; text-align: center; }
+  .sf-disc-acts button + button { margin-left: 0; }
+}
 
 @media (max-width: 640px) {
   .sf-status { gap: 4px 6px; }
   .sf-verify .row-actions > button { flex: 1 1 auto; }
-  .sf-disc-acts { white-space: normal; }
-  .sf-disc-acts button { display: block; width: 100%; margin: 0 0 4px; }
-  .sf-disc-acts button + button { margin-left: 0; }
 }

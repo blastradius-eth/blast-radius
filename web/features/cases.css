@@ -26,8 +26,29 @@
 .cases-filters .spacer, .cases-exports .spacer, .cases-entry-head .spacer { flex: 1; }
 .cases-counts { color: var(--muted); font-size: 13px; }
 .cases-counts b { color: var(--text); }
-.cases-listcard { overflow: hidden; }
+/* The card is a container: the table's layout follows the width it has (the sidebar takes 244px from 1100px). */
+.cases-listcard { overflow: hidden; container-type: inline-size; }
 .cases-table td { vertical-align: top; }
+/* Headers on one line while the table has the room for them ("Not contacted" over two lines beside one-line headers);
+   narrower, the two-word ones wrap (bottom-aligned, on the line above the data), and then the cells get a little
+   tighter, so the table fits its card from 820px (and from 1100px beside the sidebar) instead of scrolling Embargo and
+   Updated out of view. */
+.cases-table th { white-space: nowrap; vertical-align: bottom; }
+@container (max-width: 870px) {
+  .cases-table th { white-space: normal; }
+}
+@media (width > 640px) {
+  @container (max-width: 830px) {
+    table.cases-table :is(th, td) { padding-inline: 7px; }
+  }
+  /* narrower still (a tablet held upright): the case id is cut short with an ellipsis (the case page shows it whole), so
+     the table fits there too; the title keeps room for a few words a line (it may break anywhere, so without a minimum
+     it went letter by letter) */
+  @container (max-width: 760px) {
+    .cases-table td:first-child { min-width: 110px; }
+    .cases-table td:first-child > .mono { display: block; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+}
 .cases-title-link { font-weight: 600; overflow-wrap: anywhere; }
 .cases-more { padding: 0 12px 12px; }
 .badge.cases-muted { color: var(--faint); border-color: var(--border); background: transparent; }
@@ -35,7 +56,8 @@
 /* case page */
 .cases-back { margin: 0 0 10px; font-size: 13px; }
 .cases-section { margin-top: 16px; }
-.cases-head { padding: 18px 20px; }
+/* The four cards of a case share one padding, so their contents line up on the same left edge. */
+.cases-head, .cases-metrics, #cases-targets, #cases-logsec { padding: clamp(14px, 1.6vw, 20px); }
 .cases-titlerow { display: flex; gap: 14px; align-items: flex-start; }
 .cases-titles { flex: 1; min-width: 0; }
 .cases-titles h1 { overflow-wrap: anywhere; }
@@ -51,37 +73,86 @@
   display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px 5px 9px; border-radius: 999px;
   font-size: 12.5px; font-weight: 600; color: var(--faint); background: var(--panel-2); border: 1px solid var(--border);
 }
-.cases-steps li .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); margin: 0; }
+/* No halo: the app's status .dot draws a green ring, which made every step look like a radio button. */
+.cases-steps li .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); margin: 0; box-shadow: none; }
 .cases-steps li.done { color: var(--muted); }
 .cases-steps li.done .dot { background: var(--ok); }
 .cases-steps li.now { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
 .cases-steps li.now .dot { background: var(--accent); }
+/* Forced colours drop the tints: the current step is filled with the system highlight, and done steps keep a dark dot. */
+@media (forced-colors: active) {
+  .cases-steps li .dot { forced-color-adjust: none; background: GrayText; }
+  .cases-steps li.done .dot { background: CanvasText; }
+  .cases-steps li.now { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .cases-steps li.now .dot { background: HighlightText; }
+}
 .cases-flow { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+/* "Back to …" sits beside the 36px primary button: the same height (on phones style.css makes both 40px). */
+@media (width > 640px) { .cases-flow .ghost { min-height: var(--control-h); } }
 
+/* minmax(0, 1fr): one column below 760px that never grows to its content's width (the open embargo form at 320px) */
 .cases-meta { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 24px; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border); font-size: 13px; }
-@media (max-width: 760px) { .cases-meta { grid-template-columns: 1fr; } }
-.cases-embargo { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
-.cases-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex-basis: 100%; }
-.cases-inline input { width: auto; }
+@media (max-width: 760px) { .cases-meta { grid-template-columns: minmax(0, 1fr); } }
+/* align-content: its first line starts at the top of the cell, level with the list line beside it (not centered). The
+   cell is a container: the embargo form below follows the width the cell has. */
+.cases-embargo { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; align-content: flex-start; container-type: inline-size; }
+.cases-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex-basis: 100%; min-width: 0; }
+/* The inline embargo form: a full-size field (label.mini would make it a 90px compact one that cuts the date off) and
+   Save and Clear, all 36px tall (on phones 40px: the field has a 16px font there, and the buttons are touch-sized). */
+.cases-inline input[type='datetime-local'] { width: auto; min-height: var(--control-h); padding: 6px 10px; font-size: 14px; }
+@media (width > 640px) {
+  /* 5px: the date fields' own content is 23px tall, so 6px made them 37px, 1px off the 36px buttons and selects */
+  .cases-inline input[type='datetime-local'], .cases-dialog input[type='datetime-local'] { padding-block: 5px; }
+  .cases-inline .ghost { min-height: var(--control-h); }
+}
+/* "Until [date] Save Clear" on one line where it fits (it needs about 390px). In a narrower cell the field takes a row
+   of its own, as wide as the cell, and Save and Clear go together under it (Clear alone on a second line read as a
+   separate action). Phones need about 425px for one line (16px field); narrower, the label goes above the field, so
+   the field has the cell's whole width (258px at 320px, for a date 256px wide). */
+@container (max-width: 400px) {
+  .cases-inline label.mini { flex: 1 1 100%; min-width: 0; }
+  .cases-inline label.mini input[type='datetime-local'] { flex: 1 1 0; min-width: 0; }
+}
+@media (max-width: 640px) {
+  @container (max-width: 440px) {
+    .cases-inline label.mini { flex: 1 1 100%; min-width: 0; flex-direction: column; align-items: stretch; gap: 4px; }
+    .cases-inline label.mini input[type='datetime-local'] { flex: none; width: 100%; min-width: 0; }
+  }
+}
 .cases-lists { display: flex; flex-direction: column; gap: 3px; }
 .cases-lists code, .cases-meta code { background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
 .cases-exports { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; }
+/* 641-690 px: four equal buttons in two rows, instead of "Copy public link" alone on the second */
+@media (641px <= width <= 690px) {
+  .cases-exports .spacer { display: none; }
+  .cases-exports > .ghost { flex: 1 1 calc(50% - 4px); justify-content: center; }
+}
 
 /* metrics */
-.cases-metrics { padding: 16px 20px 18px; }
 .cases-statuses { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 14px; font-size: 13px; }
 .cases-count { display: inline-flex; align-items: center; gap: 4px; }
 .cases-count b { font-variant-numeric: tabular-nums; }
-.cases-count.zero { opacity: 0.5; }
+/* A status no target has: quiet, in --faint and a plain outline (half opacity took the small text below AA contrast). */
+.cases-count.zero b { color: var(--faint); font-weight: 600; }
+.cases-count.zero .badge { color: var(--faint); background: transparent; border-color: var(--border); }
 .cases-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 18px; }
 @media (max-width: 860px) { .cases-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .cases-kpis .stat .v { font-variant-numeric: normal; font-size: 22px; }
+/* Each tile's label, figure and note sit on rows shared along the grid row (subgrid), so the figures line up even when
+   a label wraps (on a phone, "Time to acknowledgement" takes two lines beside a one-line label). */
+.cases-kpis .stat { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; align-content: start; }
 .cases-revalue { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--border); }
 
 .cases-chartfig { margin: 18px 0 0; }
 .cases-chartfig figcaption { font-size: 13.5px; margin-bottom: 8px; }
 .cases-chart { position: relative; min-height: 60px; }
-.cases-chart-empty { padding: 18px 0; margin: 0; }
+/* No contact yet: a quiet placeholder where the chart will be, the same as the empty targets list. */
+.cases-chart-empty, .cases-none {
+  margin: 0; padding: 28px 16px; text-align: center; font-size: 13.5px; color: var(--muted);
+  background: var(--panel-2); border: 1px dashed var(--border-strong); border-radius: 8px;
+}
+/* and no legend for a chart that is not drawn */
+.cases-chart:has(> .cases-chart-empty) + .cases-legend { display: none; }
 .cases-plot { position: relative; outline: none; border-radius: 6px; }
 .cases-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cases-plot svg { display: block; max-width: 100%; height: auto; overflow: visible; }
@@ -111,35 +182,39 @@
 .cases-tableview { margin-top: 10px; font-size: 13px; }
 .cases-tableview summary { cursor: pointer; color: var(--muted); }
 .cases-tableview .tablewrap { max-height: 280px; overflow: auto; margin-top: 6px; }
+.cases-tableview td:first-child { white-space: nowrap; } /* a day (2026-12-04) never breaks at a hyphen */
 
 /* targets */
-#cases-targets, #cases-logsec { padding: 14px 16px 16px; }
 .cases-addform { padding: 12px 0 4px; border-top: 1px dashed var(--border); margin-bottom: 10px; }
 .cases-ttable td { vertical-align: top; }
 /* Positioned, so visually hidden labels (the "Actions" header, a dismissed flag's explanation) stay inside the
    scrolling table instead of widening the page. */
 #cases-targets .tablewrap, .cases-ttable th { position: relative; }
-.cases-ttable select { width: auto; padding: 4px 6px; font-size: 12.5px; }
+/* Compact, as tall as the filters above the table (32px), not a 36px form field in every row. */
+.cases-ttable select { width: auto; min-height: 32px; padding: 4px 6px; font-size: 12.5px; }
 .cases-ttable tr.cases-flagged td { background: color-mix(in srgb, var(--warn) 6%, var(--panel)); }
-.cases-contract { min-width: 180px; }
+/* The columns' minimums add up to about 905px, so the table fits its card at 1024 and 1280px (922px there) with every
+   action in view; narrower, it scrolls in its .tablewrap. Headers on one line ("Value open / now" sets its column). */
+.cases-ttable th { white-space: nowrap; }
+.cases-contract { min-width: 150px; }
 .cases-contract .name { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .cases-contract .addr { display: block; font-family: var(--mono); font-size: 12px; color: var(--muted); }
-.cases-val { white-space: nowrap; min-width: 150px; }
+.cases-val { white-space: nowrap; }
 .cases-val > span { display: block; }
 .cases-flag { display: flex !important; flex-wrap: wrap; gap: 2px 8px; align-items: center; justify-content: flex-end; margin-top: 4px; }
-.cases-dismissed { margin-top: 4px; border-bottom: 1px dotted var(--border-strong); cursor: help; }
+.cases-dismissed { margin-top: 4px; border-bottom: 1px dotted var(--border-strong); cursor: help; white-space: normal; }
 /* Who can act on the target: wraps (so it never widens the column), at most two lines. */
 .cases-contract .cases-controls { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; margin-top: 2px; }
 label.cases-checkmini { font-size: 12.5px; color: var(--muted); font-weight: 550; }
-label.cases-checkmini input { margin: 0; }
-.cases-dialog input[type='datetime-local'], .cases-inline input[type='datetime-local'] {
-  font: inherit; color: var(--text); color-scheme: light dark;
-  background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 7px 10px;
-}
+/* the box centred on the 12.5px text (style.css's 4px top margin is for a 14px label: 2px low here) */
+label.cases-checkmini input { margin: 2px 0 0; }
+/* The embargo date fields look like every other field (style.css styles datetime-local, and its focus ring); the
+   dialog's fills its column. */
 .cases-dialog input[type='datetime-local'] { width: 100%; }
-.cases-dialog input[type='datetime-local']:focus, .cases-inline input[type='datetime-local']:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .cases-times { margin-top: 3px; }
-.cases-contacts { max-width: 220px; overflow-wrap: anywhere; font-size: 12.5px; }
+/* min-width: overflow-wrap: anywhere lets the auto table layout squeeze this column to a letter or two (on a tablet
+   every address broke one character per line). 176px keeps an email of about 25 characters on one line. */
+.cases-contacts { min-width: 176px; max-width: 220px; overflow-wrap: anywhere; font-size: 12.5px; }
 /* Stacked contact links (an email above a website) are separate targets: each line is at least 24px tall, so a pointer
    or a finger lands on the one meant (WCAG 2.5.8 target spacing). */
 .cases-contacts > div { min-height: 24px; display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; }
@@ -150,7 +225,6 @@ label.cases-checkmini input { margin: 0; }
 .cases-tactions .link { display: block; margin: 0 0 6px auto; font-size: 12.5px; white-space: nowrap; }
 .cases-notesrow td { background: var(--panel-2); }
 .cases-notesrow textarea { font-family: var(--sans); font-size: 13px; }
-.cases-none { padding: 10px 2px; margin: 0; }
 .cases-pager { justify-content: center; margin-top: 12px; }
 
 /* log */
@@ -180,20 +254,83 @@ label.cases-checkmini input { margin: 0; }
 
 /* dialog */
 .cases-dialog {
-  width: min(560px, 94vw); padding: 0; border: 1px solid var(--border-strong); border-radius: 12px;
-  background: var(--panel); color: var(--text); box-shadow: 0 20px 60px rgb(0 0 0 / 25%);
+  width: min(560px, 94vw); padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow-lg);
 }
-.cases-dialog::backdrop { background: rgb(0 0 0 / 35%); }
-.cases-dlg-form { padding: 18px 20px 16px; }
-.cases-dlg-form h2 { font-size: 18px; margin-bottom: 6px; }
-.cases-dlg-form textarea { font-family: var(--sans); font-size: 13.5px; }
+.cases-dlg-form { padding: 20px 20px 18px; }
+.cases-dlg-form h2 { font-size: 18px; margin-bottom: 6px; letter-spacing: -0.01em; }
+.cases-dlg-form > p.muted { margin: 0 0 16px; font-size: 13px; }
+/* The summary (here and in Edit details) is prose, in the text font: Edit details had the mono of style.css's
+   textareas. It and a target's notes grow with their text where field-sizing is supported, instead of scrolling inside
+   a box too short for them (a phone fits a few words per line); elsewhere their rows attribute sizes them as before. */
+.cases-dlg-form textarea, .cases-editform textarea { font-family: var(--sans); font-size: 13.5px; field-sizing: content; min-height: calc(5lh + 14px); }
+.cases-editform textarea { max-height: 60vh; }
+.cases-notesrow textarea { field-sizing: content; min-height: calc(3lh + 14px); max-height: 50vh; }
+/* The dialog never outgrows the screen: it is a column as tall as its content up to a modal's max-height, and only the
+   summary gives way, so a long summary scrolls inside its box while the title, the fields and the buttons stay in
+   view (the dialog itself scrolls only when not even five lines of summary fit). */
+.cases-dialog[open] { display: flex; flex-direction: column; }
+.cases-dlg-form { display: flex; flex-direction: column; min-height: 0; }
+.cases-dlg-form > * { flex: none; }
+.cases-dlg-form > .field:has(> textarea) { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; }
+.cases-dlg-form > .field > textarea { flex: 0 1 auto; }
 .cases-dlg-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 12px; }
 .cases-editrow { grid-template-columns: minmax(0, 1fr) 180px; }
 @media (max-width: 520px) { .cases-dlg-row, .cases-editrow { grid-template-columns: 1fr; gap: 0; } }
-.cases-dlg-err { margin: 0 0 10px; }
-.cases-dlg-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.cases-dlg-err { margin: 0 0 12px; }
+/* (The title the dialog asks for, "Give the case a title.", keeps its danger edge while focused: style.css's
+   aria-invalid focus rule.) 16px under the summary: its own 12px bottom margin does not collapse into this one. */
+.cases-dlg-form > .row-actions { margin-top: 4px; }
+.cases-dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.cases-dhead h2 { margin: 0; }
+.cases-dhead .icon-btn { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; font-size: 14px; }
+/* A short screen (a phone held sideways, a small laptop window): the column above would let the summary's box shrink
+   under its five lines and paint over the buttons, so the dialog goes back to scrolling as a whole, with the summary
+   capped instead. */
+@media (max-height: 700px) {
+  .cases-dialog[open], .cases-dlg-form { display: block; }
+  .cases-dlg-form textarea { max-height: 40vh; }
+  .cases-dlg-form > .row-actions { margin-top: 16px; }
+}
 
 /* drawer section */
 .cases-drawer { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 .cases-drawer a { font-weight: 600; overflow-wrap: anywhere; }
 .cases-drawer-meta { display: block; margin-top: 3px; color: var(--muted); }
+
+/* Phones: the headings get the full width, fields and filters fill their rows, controls keep a 16px font (iOS zooms
+   into smaller ones), and the actions are touch-sized. */
+@media (max-width: 640px) {
+  /* "New empty case" beside the title, the sentence under both (beside the button it was a column of three words) */
+  .cases-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; }
+  .cases-top > div { display: contents; }
+  .cases-top .page-title { grid-area: 1 / 1; margin: 0; }
+  .cases-top > .ghost { grid-area: 1 / 2; margin: 0; }
+  .cases-top .lede { grid-column: 1 / -1; margin-top: 6px; }
+
+  /* each filter's label above its select, two filters side by side (beside labels of different widths, the selects
+     started at different points, one filter to a row); style.css makes the selects 36px with a 16px font */
+  .cases-filters { gap: 10px 12px; }
+  .cases-filters label.mini { flex: 1 1 140px; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; }
+  .cases-filters label.mini select { width: 100%; min-width: 0; }
+  .cases-filters .spacer { display: none; }
+  .cases-filters .cases-counts, .cases-filters label.check { flex-basis: 100%; }
+  .cases-filters > .ghost { flex: 1 1 100%; justify-content: center; }
+
+  .cases-titlerow { flex-direction: column; gap: 12px; }
+  .cases-titlerow > .ghost { align-self: flex-start; }
+  /* The dialog's and Edit details' fields as tall as their 40px buttons: at a 16px font a text field is 38px, a select
+     36px and a date 40px, so Severity and the embargo date side by side (from 521px) were 4px apart. */
+  :is(.cases-dlg-form, .cases-editform) :is(input, select) { min-height: 40px; }
+  /* style.css makes buttons 40px on phones, but not the ones inside a table cell: a target's notes form is one */
+  .cases-notesrow .row-actions > button { min-height: 40px; }
+  /* the exports: each private record on a row of its own, the two public actions side by side (filling the rows as
+     they came, they paired up by chance) */
+  .cases-exports .spacer { display: none; }
+  .cases-exports > .ghost { flex: 1 1 0; justify-content: center; }
+  .cases-exports > [download] { flex-basis: 100%; }
+  .cases-logrow > .field, .cases-logrow > .cases-grow { flex: 1 1 100%; min-width: 0; }
+
+  /* 16px for the fields this file gives a smaller font (style.css makes every other field 16px on phones) */
+  .cases-ttable select, :is(.cases-dlg-form, .cases-editform, .cases-notesrow, .cases-logform) textarea { font-size: 16px; }
+}

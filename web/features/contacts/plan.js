@@ -43,7 +43,7 @@ function groupHtml(g, i) {
     <div class="ct-ghead">
       <h3>${i + 1}. ${t ? t.name : 'Unknown team'}</h3>
       ${confBadge(g.confidence)}
-      <span class="muted small">${plural(g.count, 'deployment')} · ${g.chains.map((c) => chainBadge(c))}</span>
+      <span class="muted small">${plural(g.count, 'deployment')} · ${g.chains.map((c, i) => html`${i ? ' ' : ''}${chainBadge(c)}`)}</span>
       <span class="ct-gval">${usd(g.totalUsd)}</span>
     </div>
     ${t ? html`<p class="small muted">From ${teamOrigin(t)}${g.aliases?.length > 1 ? html`; also named ${g.aliases.filter((a) => a !== t.name).join(', ')}` : ''}${g.related?.length ? html`. Also involved: ${g.related.map((r) => r.name).join(', ')}` : ''}.</p>` : html`<p class="small muted">No source names a team for these deployments yet.</p>`}

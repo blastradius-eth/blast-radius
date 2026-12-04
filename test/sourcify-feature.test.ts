@@ -814,18 +814,18 @@ test('drawer markup: loading, not verified, disabled, cap and breaker states say
   assert.match(String(R.mainBody(c, { state: 'disabled' })), /Sourcify lookups are turned off on this server\. Nothing is cached/);
   assert.match(String(R.mainBody(c, { state: 'disabled', lookup: { error: { kind: 'disabled', message: 'Sourcify is turned off (BLAST_SOURCIFY=off)' } } })), /<p class="muted">Sourcify is turned off \(BLAST_SOURCIFY=off\)\. Nothing is cached for this contract\.<\/p>/);
   assert.match(String(R.mainBody(c, { state: 'unknown', lookup: { error: { kind: 'cap', message: 'cap 2000' } } })), /daily cap of Sourcify lookups is used up/);
-  assert.match(String(R.mainBody(c, { state: 'unknown', lookup: { error: { kind: 'rate', message: 'HTTP 429', retryAfterMs: 120_000 } } })), /lookups are paused for a while\. Try again in 2 min/);
+  assert.match(String(R.mainBody(c, { state: 'unknown', lookup: { error: { kind: 'rate', message: 'HTTP 429', retryAfterMs: 120_000 } } })), /lookups are paused for a while\. Try again in 2\u00a0min/);
   assert.match(String(R.mainBody(c, { state: 'unsupported' })), /does not verify contracts on Ethereum/);
   const pending = String(R.mainBody(c, { ...base, verify: { ...base.verify, last: { id: 4, status: 'pending', requestedAt: NOW } } }));
   assert.match(pending, /data-sf-follow="4"[\s\S]*Sourcify is verifying this contract by similarity \(attempt #4/);
   const failed = String(R.attemptLine({ id: 5, status: 'failed', code: EVIL, message: EVIL, requestedAt: NOW, retryAt: NOW + 600 }));
   assert.doesNotMatch(failed, /<img/);
-  assert.match(failed, /found no match[\s\S]*Sourcify accepts another attempt in 10 min/);
+  assert.match(failed, /found no match[\s\S]*Sourcify accepts another attempt in 10\u00a0min/);
 });
 
 test("drawer markup: a pause of the server's breaker and an answer Sourcify just gave are told apart; the turned-off state still lists other chains", () => {
   assert.match(String(R.lookupProblem({ kind: 'unavailable', status: 503, message: 'Sourcify answered HTTP 503' })), /^Sourcify could not answer this lookup \(HTTP 503\)\./);
-  assert.match(String(R.lookupProblem({ kind: 'rate', status: 429, message: 'x', retryAfterMs: 60_000 })), /^Sourcify answered this lookup with HTTP 429 \(too many requests\)\. Try again in 1 min/);
+  assert.match(String(R.lookupProblem({ kind: 'rate', status: 429, message: 'x', retryAfterMs: 60_000 })), /^Sourcify answered this lookup with HTTP 429 \(too many requests\)\. Try again in 1\u00a0min/);
   assert.match(String(R.lookupProblem({ kind: 'unavailable', status: null, message: 'paused' })), /so lookups are paused for a while/);
   assert.match(String(R.mainBody({ chainId: 1, address: UNVERIFIED }, { state: 'disabled' })), /Nothing is cached for this contract\.<\/p>\s*<div class="sf-chains">/);
 });

@@ -1036,8 +1036,9 @@ core web file: everything it adds goes through the registries in `web/lib.js`.
 
 ```
 web/
-  index.html            shell markup: header, nav, banners, <main id="app">, drawer, toast (no inline script or style)
-  app.js                boot, feature-module loader, hash router, contract drawer, nav badges, index pill
+  index.html            shell markup: the sidebar (brand, menu button, nav, index pill, sign-out), banners,
+                        <main id="app">, drawer, toast (no inline script or style)
+  app.js                boot, feature-module loader, hash router, contract drawer, nav and menu, nav badges, index pill
   lib.js                the toolkit and registries every module imports
   style.css             design tokens (light and dark), components
   views/                core views: search.js (#/search), index.js (#/index), replays.js, about.js
@@ -1104,9 +1105,11 @@ failed to load. A module may import its own helpers from a subfolder (`./watchli
   a search finishes and after a sort or page change, and the run status announces only stage changes. Do not put
   `aria-live` on large or often-redrawn regions (a table redrawn after every action would be read in full); a `toast()`
   is one polite line.
-- **The sticky header**: app.js keeps `--header-h` (CSS) at the header's height while it is sticky (0 below 760 px),
-  and `html { scroll-padding-top }` uses it, so focus and `scrollIntoView` never land under the header. A sticky
-  element of your own can use the same variable.
+- **The shell**: from 1100 px wide the nav is a sidebar on the left, always shown, and the page has no header. Below
+  that, a top bar with the brand and a menu button sticks to the top of the page, and the menu opens over the page
+  (`body.menu-open`; the page behind is `inert`). app.js keeps `--header-h` (CSS) at the top bar's height while it is
+  sticky (0 beside the sidebar), and `html { scroll-padding-top }` uses it, so focus and `scrollIntoView` never land
+  under it. A sticky element of your own can use the same variable.
 
 ### The toolkit (`web/lib.js`)
 
@@ -1116,10 +1119,10 @@ failed to load. A module may import its own helpers from a subfolder (`./watchli
 | Server | `api(path, {method, body, signal, headers, onHeaders})` (JSON in and out, a text answer as a string, same-origin cookie; `onHeaders(headers)` gets a successful answer's response `Headers` before it resolves), `ApiError` (`status`, `body`), `SIGN_IN_URL` |
 | Formatting | `usd`, `num`, `short`, `plural(n, one, many)`, `duration(sec)`, `relTime(unixSec)`, `dateTime(unixSec)`, `isAddr` |
 | Chains | `chains()` (GET /api/chains), `chainById`, `chainName`, `chainKey`, `chainBadge(id, {long})`, `explorerUrl(chainId, address)`, `explorerName(chainId)` |
-| UI | `toast(msg, {kind: 'info'\|'ok'\|'error'})`, `showBanner(id, content, {kind, dismissible, force})`, `dismissBanner(id)`, `contactHtml(contact)`, `matchBadge(kind)`, `copyText`, `copyAndToast(text, message)`, `downloadText(name, text, type)`, `csvCell(v)` (formula-safe, the server export's rule), `every(ms, fn)` (returns `stop`, with `stop.poke()`), `setBusy(btn, on)` / `isBusy(btn)` |
+| UI | `icon(name)` (a line icon from `ICON_NAMES`, decorative), `toast(msg, {kind: 'info'\|'ok'\|'error'})`, `showBanner(id, content, {kind, dismissible, force})`, `dismissBanner(id)`, `contactHtml(contact)`, `matchBadge(kind)`, `copyText`, `copyAndToast(text, message)`, `downloadText(name, text, type)`, `csvCell(v)` (formula-safe, the server export's rule), `every(ms, fn)` (returns `stop`, with `stop.poke()`), `setBusy(btn, on)` / `isBusy(btn)` |
 | Navigation | `navigate(hash)`, `replaceRoute(hash)`, `openContract(chainId, address)`, `closeDrawer()`, `reloadDrawer()`, `refreshNavBadges()`, `searchHref(query, {preset, run})` (`run: false`: load into the form only), `contractHref(chainId, address)`, `encodeQuery`, `decodeQuery` |
 | State | `store.get/set/update/subscribe`, `on(event, fn)` (returns an unsubscribe function), `emit`, `guard(what, fn, fallback)` |
-| Data | `codeFeatures()` (the server's `codeFeatures`, else `CODE_FEATURES`), `CODE_FEATURES`, `featureLabel(id)`, `MATCH_LABELS`, `CORE_QUERY_KEYS` |
+| Data | `codeFeatures()` (the server's `codeFeatures`, else `CODE_FEATURES`), `CODE_FEATURES`, `featureLabel(id)`, `MATCH_LABELS`, `CORE_QUERY_KEYS`, `NAV_GROUPS`, `ICON_NAMES` |
 
 Store keys kept by the core: `chains`, `stats` (GET /api/stats, every 15 s), `features` (GET /api/features), `health`,
 `result` (the QueryResult on screen), `query` (the query behind it), `selection` (selected rows), `victims` (replay
@@ -1136,12 +1139,18 @@ victims, `Map` of `"<chainId>:<address>"`), `contract` (the drawer's contract), 
 
 ### The registries
 
-**`registerView({ id, title, nav?, order?, render(el, params) })`**: a page at `#/<id>[/<rest>][?query]`.
-`params` is `{ id, rest, query, hash }`: `rest` the decoded path segments after the id, `query` a `URLSearchParams`.
-`render` may be async and may return a cleanup function (or a promise of one) that runs when the user leaves. `nav` is
-`true` (the title is the nav label, the default), a label, or `false` (reachable by URL only). Core orders: search 10,
-index 20, replays 30, about 90. A URL change to the same view with other params renders it again; to change your own
-URL without that (filters, tabs), call `replaceRoute('#/<id>?…')`.
+**`registerView({ id, title, nav?, order?, group?, icon?, render(el, params) })`**: a page at
+`#/<id>[/<rest>][?query]`. `params` is `{ id, rest, query, hash }`: `rest` the decoded path segments after the id,
+`query` a `URLSearchParams`. `render` may be async and may return a cleanup function (or a promise of one) that runs
+when the user leaves. `nav` is `true` (the title is the nav label, the default), a label, or `false` (reachable by URL
+only). `group` is the section of the nav the link goes in, one of `NAV_GROUPS`: `search` (the first, without a
+heading), `investigate`, `monitor`, `data`, `more` (the default) or `help` (at the foot of the sidebar). `icon` names
+the link's line icon, one of `ICON_NAMES` (`search`, `functions`, `code`, `bookmark`, `history`, `folder`, `contacts`,
+`shield`, `replay`, `eye`, `bell`, `droplet`, `database`, `verified`, `terminal`, `help`, `signout`; `dot` is the
+default). An unknown group or icon throws, which fails your module. `order` sorts the links within a section. Core
+views: search (order 10, group search), index (20, data), replays (30, investigate), about (90, help). A URL change to the same view
+with other params renders it again; to change your own URL without that (filters, tabs), call
+`replaceRoute('#/<id>?…')`.
 
 **`registerDrawerSection({ id, order?, title?, render(contract), after?(el, contract) })`**: a section of the contract
 drawer. `contract` is the `GET /api/contract/<chain>/<address>` body (`chainId`, `address`, `name`, `verified`, `status`,
@@ -1158,7 +1167,9 @@ cleared when filters change). `label` may be a function, re-evaluated as the sel
 always. While `run`'s promise is pending the button is busy (`aria-disabled`, not `disabled`, so a dialog it opens returns
 focus to it when it closes; a second click is ignored); a rejection becomes an error toast. When it settles the rows
 are redrawn, so badges and columns show what the action changed, and focus that fell to the page goes back to the
-button. Core actions: `core:copy-addresses` (10),
+button (or to "More" when the button is in the closed menu). The buttons stay on one line, in `order`: those that do not
+fit go, in their order, under a "More" menu at the line's end, refitted when the line is resized or a label changes.
+The two core actions on the selection show only while rows are selected. Core actions: `core:copy-addresses` (10),
 `core:csv-selected` (20).
 
 **`registerRowBadge({ id, order?, render(row) })`**: a badge after the contract name. Return
@@ -1344,6 +1355,8 @@ registerView({
   title: 'Watchlist',
   nav: 'Watchlist',
   order: 40,
+  group: 'monitor',
+  icon: 'eye',
   render: async (el) => {
     setHTML(el, html`<h1 class="page-title">Watchlist</h1><p class="lede">Contracts you are keeping an eye on.</p><div class="wl-list"></div>`);
     await load();

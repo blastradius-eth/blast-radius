@@ -2,7 +2,7 @@
 
 import { api, chainBadge, chainName, chains, html, num, plural, registerView, setHTML, store, views } from '../lib.js';
 
-registerView({ id: 'about', title: 'How it works', nav: 'How it works', order: 90, render });
+registerView({ id: 'about', title: 'How it works', nav: 'How it works', order: 90, group: 'help', icon: 'help', render });
 
 async function render(el) {
   let s = store.get('stats') ?? null;
@@ -133,12 +133,34 @@ async function render(el) {
         </ul>
         <h2>Loaded features</h2>
         ${features.length || modules.length
-          ? html`<ul>
-              ${features.map((f) => html`<li><b>${f.name}</b> (server): ${f.ok ? 'loaded' : html`<span class="err-text">failed: ${f.error ?? 'unknown error'}</span>`}</li>`)}
-              ${modules.map((m) => html`<li><b>${m.name}</b> (browser module): ${m.ok ? `loaded in ${num(m.ms)} ms` : html`<span class="err-text">failed: ${m.error}</span>`}</li>`)}
-            </ul>`
+          ? featureTable(features, modules)
           : html`<p class="faint">Only the core is running: no feature is loaded on the server, and no browser module is installed.</p>`}
-        <p class="faint">Pages: ${views().map((v, i) => html`${i ? ' · ' : ''}<a href="#/${v.id}">${v.title}</a>`)}</p>
+        <p class="faint">Pages: ${views().map((v, i) => html`${i ? '\u00a0· ' : ''}<a href="#/${v.id}">${v.title}</a>`)}</p>
       </div>`,
   );
+}
+
+/** One row per feature: its server part and its browser module, each loaded (with the module's load time) or why not. */
+function featureTable(features, modules) {
+  const server = new Map(features.map((f) => [f.name, f]));
+  const browser = new Map(modules.map((m) => [m.name, m]));
+  const names = [...new Set([...server.keys(), ...browser.keys()])].sort();
+  const none = html`<span class="faint">—</span>`;
+  const failed = (e) => html`<span class="err-text">failed: ${e ?? 'unknown error'}</span>`;
+  return html`<div class="tablewrap">
+    <table class="simple featuretable">
+      <thead><tr><th scope="col">Feature</th><th scope="col">Server</th><th scope="col">Browser module</th></tr></thead>
+      <tbody>
+        ${names.map((n) => {
+          const f = server.get(n);
+          const m = browser.get(n);
+          return html`<tr>
+            <th scope="row">${n}</th>
+            <td>${f ? (f.ok ? html`<span class="badge ok">loaded</span>` : failed(f.error)) : none}</td>
+            <td>${m ? (m.ok ? html`<span class="badge ok">loaded</span><span class="faint small">${num(m.ms)}\u00a0ms</span>` : failed(m.error)) : none}</td>
+          </tr>`;
+        })}
+      </tbody>
+    </table>
+  </div>`;
 }

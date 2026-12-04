@@ -38,7 +38,7 @@ const SOURCIFY_MAX_PAGES = 50;
 /** Ask before starting a job estimated to spend more Etherscan calls than this (the key is shared by every job). */
 const CONFIRM_CALLS = 500;
 
-registerView({ id: 'index', title: 'Index', nav: 'Index', order: 20, render });
+registerView({ id: 'index', title: 'Index', nav: 'Index', order: 20, group: 'data', icon: 'database', render });
 
 registerNavBadge({
   id: 'core:jobs',
@@ -260,9 +260,9 @@ function renderCoverage(list, stats) {
           <dt>Discovery</dt>
           <dd>
             <span class="badge st-${route.state}" title="${route.why}">${route.label}</span>
-            ${prog.length ? html`<div class="faint small">Blockscout: ${prog.map(([l, st]) => `${l} ${st}`).join(' · ')}</div>` : ''}
+            ${prog.length ? html`<div class="faint small">Blockscout: ${prog.map(([l, st]) => `${l} ${st}`).join('\u00a0· ')}</div>` : ''}
             ${sfProg
-              ? html`<div class="faint small">${sfProg}${sourcifyPage() ? html` · <a href="#/sourcify">Sourcify page</a>` : ''}</div>`
+              ? html`<div class="faint small">${sfProg.replaceAll(' · ', '\u00a0· ')}${sourcifyPage() ? html`\u00a0· <a href="#/sourcify">Sourcify page</a>` : ''}</div>`
               : ''}
           </dd>
           <dt>Etherscan</dt>
@@ -377,21 +377,27 @@ function paramsText(j) {
 }
 
 /** A finished job's result as short "key value" items (long values cut, the full text in the tooltip). */
+/** A finished job's result in words: its keys named plainly ("inference checked", not "inferChecked"), internal ones
+ * left out (ms is the Time column; the note on what is left goes in that item's title). */
+const RESULT_WORDS = { inferChecked: 'inference checked', remaining: 'left' };
+const RESULT_HIDDEN = new Set(['chainId', 'language', 'ms', 'remainingNote']);
 function resultItems(j) {
   const r = j.result;
   if (r === null || r === undefined || j.status !== 'done') return [];
   if (typeof r !== 'object') return [{ text: String(r).slice(0, 120), full: String(r) }];
   return Object.entries(r)
-    .filter(([k, v]) => k !== 'chainId' && k !== 'language' && v !== null && v !== undefined && v !== false && (typeof v !== 'object' || Array.isArray(v)))
+    .filter(([k, v]) => !RESULT_HIDDEN.has(k) && v !== null && v !== undefined && v !== false && (typeof v !== 'object' || Array.isArray(v)))
     .slice(0, 8)
     .map(([k, v]) => {
-      const full = `${k} ${Array.isArray(v) ? v.length : String(v)}`;
-      return { text: full.length > 70 ? `${full.slice(0, 68)}…` : full, full };
+      const word = RESULT_WORDS[k] ?? k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+      const text = `${word} ${Array.isArray(v) ? num(v.length) : typeof v === 'number' ? num(v) : String(v)}`;
+      const full = k === 'remaining' && typeof r.remainingNote === 'string' ? `${text}: ${r.remainingNote}` : text;
+      return { text: text.length > 70 ? `${text.slice(0, 68)}…` : text, full };
     });
 }
 
 /** A span of whole seconds (job times are stored in seconds): "under 1 s" rather than a made-up "0 ms" or "898 ms". */
-const seconds = (s) => (s < 1 ? 'under 1 s' : duration(Math.floor(s)));
+const seconds = (s) => (s < 1 ? 'under 1\u00a0s' : duration(Math.floor(s)));
 
 function timesText(j) {
   const now = Date.now() / 1000;
@@ -401,7 +407,8 @@ function timesText(j) {
     return html`${s < 1 ? 'just started' : `running for ${seconds(s)}`}`;
   }
   const ran = j.startedAt && j.finishedAt ? seconds(j.finishedAt - j.startedAt) : null;
-  return html`${ran ? `ran ${ran} · ` : ''}<span title="${dateTime(j.finishedAt ?? j.createdAt)}">${relTime(j.finishedAt ?? j.createdAt)}</span>`;
+  // Two phrases that wrap between them, never inside one ("ran under 1 s · 4 / min ago").
+  return html`${ran ? html`<span class="nw">ran ${ran}</span> · ` : ''}<span class="nw" title="${dateTime(j.finishedAt ?? j.createdAt)}">${relTime(j.finishedAt ?? j.createdAt)}</span>`;
 }
 
 /**
@@ -470,7 +477,7 @@ function updateProgress(td, j) {
   td.querySelector('.ptext').textContent = `${total ? `${num(done)} / ${num(total)}` : done ? num(done) : ''}${p.note ? ` · ${p.note}` : ''}`;
   const items = resultItems(j);
   const res = td.querySelector('.result');
-  const frag = html`${items.map((x, i) => html`${i ? ' · ' : ''}<span title="${x.full}">${x.text}</span>`)}`;
+  const frag = html`${items.map((x, i) => html`${i ? '\u00a0· ' : ''}<span class="${x.text.length <= 32 ? 'nw' : ''}" title="${x.full}">${x.text}</span>`)}`;
   if (res.dataset.sig !== frag.s) {
     setHTML(res, frag);
     res.dataset.sig = frag.s;

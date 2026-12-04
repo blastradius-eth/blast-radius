@@ -6,7 +6,14 @@ td.ct-col { min-width: 150px; max-width: 240px; overflow-wrap: anywhere; }
 .ct-team { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ct-team .ct-name { font-weight: 600; }
 .ct-team .ct-name.unknown { font-weight: 400; color: var(--faint); }
-.ct-best { font-size: 12px; margin-top: 2px; color: var(--muted); max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-team .shortaddr { white-space: nowrap; } /* "Deployer 0x0000…1494": the short address is one word */
+/* The padding (taken back by the negative margins) leaves room inside the clipping box for a link's focus ring. The
+   link is cut short itself (an element's own overflow does not clip its own focus ring), so its ring stays inside that
+   padding however narrow the Team column gets. */
+.ct-best { font-size: 12px; padding: 4px; margin: -2px -4px -4px; color: var(--muted); max-width: 228px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-best { display: flex; align-items: baseline; column-gap: 0.25em; }
+.ct-best > * { flex: none; }
+.ct-best > .ct-val { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .badge.ct-conf { font-size: 10px; padding: 0 6px; }
 
 /* contact lists */
@@ -36,25 +43,51 @@ details.ct-prov summary { cursor: pointer; color: var(--muted); font-size: 13px;
 table.ct-provtab { margin-top: 8px; font-size: 12px; }
 table.ct-provtab td { vertical-align: top; overflow-wrap: anywhere; }
 table.ct-provtab td:first-child { white-space: nowrap; color: var(--muted); }
+table.ct-provtab .shortaddr { white-space: nowrap; }
+/* Phones and narrow drawers: one block per row (the source with its time, then what it says, then the host), so no
+   column squeezes a word. Wider, the columns stay: the time keeps one line and a host breaks only if it cannot fit. */
+@media (max-width: 759.98px) {
+  table.ct-provtab, table.ct-provtab > tbody { display: block; }
+  table.ct-provtab > thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  table.ct-provtab > tbody > tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  table.ct-provtab > tbody > tr:last-child { border-bottom: 0; }
+  table.ct-provtab > tbody > tr > td { padding: 0; border: 0; }
+  table.ct-provtab > tbody > tr > td:is(:nth-child(2), :nth-child(4)) { grid-column: 1 / -1; }
+  table.ct-provtab > tbody > tr > td:nth-child(3) { grid-row: 1; grid-column: 2; white-space: nowrap; }
+}
+@media (min-width: 760px) {
+  table.ct-provtab td:nth-child(3) { white-space: nowrap; }
+  table.ct-provtab td:nth-child(4) { overflow-wrap: break-word; }
+}
 
 /* entry form (drawer and view) */
-form.ct-form { margin-top: 12px; padding: 14px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--panel-2); }
-form.ct-form h4 { margin: 0 0 10px; font-size: 14px; }
-form.ct-form .ct-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 14px; }
+form.ct-form { margin-top: 12px; padding: 14px 16px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--panel-2); }
+form.ct-form h4 { margin: 0 0 12px; font-size: 14px; }
+form.ct-form .ct-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 14px; }
 form.ct-form .ct-grid .wide { grid-column: 1 / -1; }
 @media (max-width: 640px) { form.ct-form .ct-grid { grid-template-columns: 1fr; } }
 form.ct-form label.field { margin-bottom: 0; }
 form.ct-form textarea { min-height: 76px; }
-form.ct-form .ct-errors { margin: 10px 0 0; }
-form.ct-form .actions { margin-top: 12px; }
+/* the notes are prose, in the text font; the contacts lines stay mono (kind: value, one per line) */
+form.ct-form textarea[name='ct-notes'] { font-family: var(--sans); }
+form.ct-form .ct-errors { margin: 12px 0 0; }
+form.ct-form .ct-errors .err { margin: 0; }
+form.ct-form .actions { margin-top: 14px; gap: 10px; }
+/* Cancel sits beside the 36px primary button: the same height (on phones style.css makes both 40px). */
+@media (width > 640px) { form.ct-form .actions .ghost { min-height: var(--control-h); } }
+@media (max-width: 640px) {
+  /* The placeholder's three example lines wrap to about seven at a phone's 16px: room for all of them (four rows cut
+     the last one off). */
+  form.ct-form textarea[name='ct-contacts'] { min-height: calc(10.5em + 14px); }
+}
 
 /* notification plan dialog */
 dialog.ct-dialog { width: min(980px, 96vw); max-height: 92vh; padding: 0; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: var(--shadow); }
-dialog.ct-dialog::backdrop { background: rgb(0 0 0 / 35%); }
 .ct-dwrap { padding: 18px 20px 22px; }
-.ct-dhead { display: flex; align-items: flex-start; gap: 12px; }
+.ct-dhead { display: flex; align-items: center; gap: 12px; }
 .ct-dhead h2 { font-size: 19px; flex: 1; }
-.ct-dhead .icon-btn { padding: 3px 9px; }
+/* the same close button as the watch and case dialogs */
+.ct-dhead .icon-btn { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; font-size: 14px; }
 .ct-sum { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0 4px; font-size: 13px; color: var(--muted); }
 .ct-sum b { color: var(--text); }
 ol.ct-groups { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 12px; }
@@ -70,15 +103,97 @@ li.ct-group table { margin-top: 6px; font-size: 12.5px; }
 li.ct-group td.addr { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 
 /* registry view */
-.ct-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; padding: 12px 14px; margin-bottom: 14px; }
-.ct-tools label.field { margin: 0; min-width: 180px; }
-.ct-tools .spacer { flex: 1; }
+/* The toolbar: Search, Applies to, then the three actions on one row. Every control is 36px tall and the row is
+   aligned to the bottom, so the two labels and all five controls line up. The fields share the free width (min-width 0:
+   the select would otherwise be as wide as its longest option), and the spacer keeps the actions apart from them.
+   Narrower, the fields share a row and the actions go together under it (never one button alone on a line); on
+   phones everything stacks. */
+.ct-tools { display: flex; align-items: flex-end; gap: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.ct-tools label.field { margin: 0; min-width: 0; }
+.ct-tools label[for='ct-q'] { flex: 3 1 220px; }
+/* beside the sidebar (1100 px) the search field keeps room for its whole placeholder, "team, address, contact…" */
+@media (min-width: 900px) { .ct-tools label[for='ct-q'] { min-width: 204px; } }
+.ct-tools label[for='ct-kindf'] { flex: 2 1 240px; max-width: 330px; }
+.ct-tools .spacer { flex: 1 1 0; }
+.ct-tools button { flex: none; }
+@media (width > 640px) { .ct-tools button { min-height: var(--control-h); } }
+@media (max-width: 899.98px) {
+  .ct-tools { flex-wrap: wrap; }
+  .ct-tools label.field { flex: 1 1 calc(50% - 7px); max-width: none; }
+  .ct-tools .spacer { display: none; }
+}
+@media (max-width: 640px) {
+  .ct-tools { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; }
+  .ct-tools label.field, .ct-tools .primary { grid-column: 1 / -1; }
+  /* 40px tall from style.css; the labels centred in the grid's cells */
+  .ct-tools button { justify-content: center; }
+}
+/* The registry table. Each column keeps a readable width (overflow-wrap: anywhere lets the auto table layout squeeze a
+   column to a letter or two per line); the narrow layout follows the width the table has (its card is the container:
+   the sidebar takes 244px from 1100px), and on phones the table scrolls in its card. */
+.ct-list { container-type: inline-size; }
+table.ct-table th { white-space: nowrap; }
 table.ct-table td { vertical-align: top; overflow-wrap: anywhere; }
-table.ct-table td.ct-key { font-family: var(--mono); font-size: 12px; max-width: 240px; }
-table.ct-table td.ct-acts { white-space: nowrap; text-align: right; }
-table.ct-table td.ct-acts .ghost { margin-left: 6px; }
+/* Team: a long note wraps in a column of its own size instead of taking the width the contacts need */
+table.ct-table td:first-child { min-width: 140px; max-width: 320px; }
+table.ct-table td.ct-key { font-family: var(--mono); font-size: 12px; min-width: 130px; max-width: 240px; }
+/* the key's kind and chain read as a label, in the text font; the key itself stays mono */
+table.ct-table td.ct-key > div { margin-bottom: 2px; font-family: var(--sans); font-size: 12.5px; color: var(--muted); }
+/* the key on one line: a code hash's ellipsis wrapped to a line of its own */
+table.ct-table td.ct-key > [title] { white-space: nowrap; }
+/* Contacts (third): each kind in a column of its own, wide enough for the longest (SECURITY-TXT), and its value beside
+   it, so every value starts at the same point. Where the column has no room for a value of 150px beside its kind, every
+   value goes under its kind and has the column's whole width: an email or a handle stays whole (squeezed beside its
+   kind, it broke in the middle). */
+table.ct-table td:nth-child(3) { min-width: 180px; }
+table.ct-table td > .small:has(> .ct-kind) { display: flex; flex-wrap: wrap; column-gap: 8px; align-items: baseline; }
+table.ct-table td > .small:has(> .ct-kind) + .small { margin-top: 6px; } /* links 24 px apart (target size) */
+table.ct-table .ct-kind { flex: none; min-width: 90px; }
+table.ct-table .small > .ct-val { flex: 1 1 150px; min-width: 0; }
+/* A URL has nowhere to wrap but at a hyphen, so it broke in the middle of a word ("discord.gg/exampl|e"): it takes one
+   line, cut short with an ellipsis where the column has no room for all of it (its title has it whole, the way the
+   view already cuts one of more than 48 characters). A one-line clamp rather than nowrap: its length still sets no
+   minimum width for the column. */
+table.ct-table td > .small:has(> .ct-kind) > a.ct-val[target] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; }
+/* Updated (fourth): "5 min ago" on one line */
+table.ct-table td:nth-child(4) { white-space: nowrap; }
+/* Actions: Edit above Delete, both as wide as the armed label's longer line, so arming Delete (it then reads "Press
+   again to delete", on two lines) changes no column's width and re-wraps nothing in the row. */
+table.ct-table td.ct-acts { width: 120px; min-width: 120px; }
+table.ct-table td.ct-acts .ghost { display: flex; width: 100%; justify-content: center; }
+table.ct-table td.ct-acts .ghost + .ghost { margin-top: 6px; }
+/* the armed Delete: the danger colour, so the second press is a deliberate one */
+table.ct-table td.ct-acts .ct-armed {
+  white-space: normal; text-align: center; line-height: 1.25;
+  color: var(--hot); border-color: color-mix(in srgb, var(--hot) 45%, transparent); background: color-mix(in srgb, var(--hot) 8%, var(--panel));
+}
+/* A narrow table (a tablet in split view, a phone held sideways): smaller column minimums, and a code hash and a team's
+   website cut short with an ellipsis (each link's title has it whole) instead of setting the column's width, so the
+   table still fits its card from 641px; tighter cells there too. (width 0 with min-width 100%: no say in the column's
+   width, then as wide as the cell.) */
+@container (max-width: 680px) {
+  table.ct-table td:first-child { min-width: 128px; }
+  table.ct-table td.ct-key { min-width: 110px; }
+  /* the value itself is clipped, not its parent: an element's own overflow does not clip its own focus ring */
+  table.ct-table td.ct-key > span[title],
+  table.ct-table td:first-child > .small > .ct-val {
+    display: block; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  table.ct-table td:nth-child(3) { min-width: 164px; }
+  table.ct-table td.ct-acts { width: 116px; min-width: 116px; }
+}
+@media (width > 640px) {
+  @container (max-width: 680px) {
+    table.ct-table :is(th, td) { padding-inline: 6px; }
+  }
+}
 /* position: relative makes it the containing block of the .sr-only header labels (absolutely positioned), so they are
    clipped and scrolled with the table instead of widening whatever holds it (the plan dialog on a phone) */
 .ct-listwrap { overflow-x: auto; position: relative; }
-.ct-empty { padding: 26px; text-align: center; color: var(--muted); }
-.ct-importreport { margin: 10px 0 0; font-size: 13px; }
+/* empty and loading: the app's empty state (.empty) */
+.ct-empty { padding: 44px 24px; text-align: center; color: var(--muted); }
+/* The import report and the entry form sit between the toolbar and the list, 14px apart like the cards. The report is
+   a live region, so it stays displayed (empty, it takes no room): the spacing is on what it shows. */
+.ct-importreport { margin: 0; font-size: 13px; }
+.ct-importreport > * { margin: 0 0 14px; }
+.ct-tools ~ .ct-formhost > form.ct-form { margin: 0 0 14px; }

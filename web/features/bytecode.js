@@ -21,6 +21,7 @@ import {
   searchHref,
   setHTML,
   short,
+  splitAfter,
   store,
   toast,
   dateTime,
@@ -127,11 +128,15 @@ function compilerBlock(code) {
       : ''}`;
 }
 
+/** A signature with break points (<wbr>) after "(", "," and "_" and at camelCase joints, so a narrow column wraps it
+ * between its parts, never mid-identifier, and never leaves ")" alone ("()" stays together). Copied text is unchanged. */
+const sigBreaks = (sig) => splitAfter(String(sig), /[(,_](?=[^)])|[a-z0-9](?=[A-Z][a-z])/g).map((p, i) => (i ? html`<wbr>${p}` : p));
+
 function selectorRows(list) {
   return list.map(
     (s) => html`<tr>
       <td class="mono">${s.selector}</td>
-      <td class="bc-sig">${s.names.length ? html`<span class="mono">${s.names[0]}</span>${s.names.length > 1 ? html`<span class="faint small"> +${s.names.length - 1} more</span>` : ''}` : html`<span class="faint">unknown</span>`}</td>
+      <td class="bc-sig">${s.names.length ? html`<span class="mono">${sigBreaks(s.names[0])}</span>${s.names.length > 1 ? html`<span class="faint small"> +${s.names.length - 1} more</span>` : ''}` : html`<span class="faint">unknown</span>`}</td>
       <td class="num faint" title="analyzed codes with this selector">${num(s.codes)}</td>
     </tr>`,
   );
@@ -144,7 +149,7 @@ function selectorTable(list) {
   const rest = list.slice(SHOWN_SELECTORS);
   return html`<table class="simple bc-sels">${head}<tbody>${selectorRows(first)}</tbody></table>
     ${rest.length
-      ? html`<details class="bc-adv bc-more">
+      ? html`<details class="bc-adv bc-moresel">
           <summary>Show ${num(rest.length)} more</summary>
           <table class="simple bc-sels">${head}<tbody>${selectorRows(rest)}</tbody></table>
         </details>`
@@ -366,7 +371,7 @@ registerSearchField({
   render: (state) => html`<details class="bc-adv bc-search" ${hasBytecodeKeys(state.query) ? html`open` : ''}>
     <summary>Bytecode: function selectors, similar code, compiler, opcodes <span class="faint">(also finds unverified contracts)</span></summary>
     <label class="field">
-      <span class="lbl">Function selectors <small>0x12345678 or signatures, one per line · at most ${MAX_SELECTORS}</small></span>
+      <span class="lbl">Function selectors <small>0x12345678 or signatures, one per line&nbsp;· at&nbsp;most&nbsp;${MAX_SELECTORS}</small></span>
       <textarea name="bytecode-selectors" rows="2" spellcheck="false" placeholder="multicall(bytes[])&#10;isTrustedForwarder(address)"></textarea>
     </label>
     <label class="inline bc-mode">

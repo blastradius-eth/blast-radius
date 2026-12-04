@@ -1,11 +1,11 @@
 // Public ABI interface discovery from the already-analyzed local index. The public pool panel loads its own market snapshot.
-import { $, addStylesheet, api, chainBadge, chainName, copyAndToast, html, num, registerView, replaceRoute, setBusy, setHTML, usd, views } from '../../lib.js';
+import { $, addStylesheet, api, chainBadge, chainName, copyAndToast, html, nameBreaks, num, registerView, replaceRoute, setBusy, setHTML, usd, views } from '../../lib.js';
 import { FUNCTION_SEARCH_CHAINS, functionChainCounts, functionExplorerAddress, functionSearchHref, functionSearchPage, functionSearchParams, functionSearchUrl } from './function-search-logic.js';
 import { mountPublicPoolRanking } from '../lp-pools/panel.js';
 import { mountManagedLiquidity } from './managed-liquidity.js';
 
 addStylesheet(new URL('../function-search.css', import.meta.url));
-registerView({ id: 'functions', title: 'Function Search', nav: 'Functions', order: 17, render });
+registerView({ id: 'functions', title: 'Function Search', nav: 'Functions', order: 11, group: 'search', icon: 'functions', render });
 
 const MATCH_LABELS = { direct: 'Direct deployment', clone: 'Clone', proxy: 'Proxy' };
 const scopeName = (id) => id === null ? 'All chains' : chainName(id);
@@ -23,11 +23,11 @@ function render(el, params) {
   setHTML(el, html`<div class="function-search-page">
     <header class="function-search-heading"><h1 class="page-title">Function Search</h1><p class="lede">Find indexed deployments by function name, ABI signature, or 4-byte selector.</p></header>
     <form class="card function-search-form" data-function-search-form>
-      <div class="function-search-fields"><label class="field"><span class="lbl">Function name, ABI signature, or 0x selector</span><input type="text" name="function-query" data-function-query required maxlength="300" autocomplete="off" spellcheck="false" value="${params.query.get('q') || ''}" placeholder="transfer, transfer(address,uint256), or 0xa9059cbb" /></label>
+      <div class="function-search-fields"><label class="field"><span class="lbl">Function name, ABI signature, or 0x selector</span><input type="text" name="function-query" data-function-query required maxlength="300" autocomplete="off" spellcheck="false" value="${params.query.get('q') || ''}" placeholder="transfer or 0xa9059cbb" /></label>
         <button type="submit" class="primary" data-function-submit>Search functions</button></div>
       <div class="function-search-controls">
         <div class="function-search-chain-counts" role="group" aria-label="Filter indexed deployments by chain">
-          ${[null, ...FUNCTION_SEARCH_CHAINS].map((id) => html`<button type="button" class="function-chain-pill" data-function-chain-pill="${id ?? ''}" aria-pressed="${initialChain === id}" aria-label="${scopeName(id)}">${id === null ? 'All' : chainBadge(id)}<strong hidden></strong></button>`)}
+          ${[null, ...FUNCTION_SEARCH_CHAINS].map((id) => html`<button type="button" class="function-chain-pill" data-function-chain-pill="${id ?? ''}" aria-pressed="${String(initialChain === id)}" aria-label="${scopeName(id)}">${id === null ? 'All' : chainBadge(id)}<strong hidden></strong></button>`)}
         </div>
         <label class="field function-search-rank"><span class="lbl">Rank by</span><select name="function-rank" data-function-rank>
           <option value="address">Chain and address</option><option value="holdings">Live holdings (USD)</option></select></label>
@@ -210,7 +210,7 @@ const STOPS = {
 const SEARCH_AGAIN = { again: 'search again', shortly: 'search again shortly', later: 'search again later in the hour' };
 /** For `n` deployments not read: why (' because …', or '' when the answer does not say) and what to do ('search again … to read them'). */
 function unreadWhy(stopped, n) {
-  const stop = typeof stopped === 'string' && Object.hasOwn(STOPS, stopped) ? STOPS[stopped] : null;
+  const stop = typeof stopped === 'string' && Object.prototype.hasOwnProperty.call(STOPS, stopped) ? STOPS[stopped] : null;
   return { because: stop ? ` because ${stop.why}` : '', advice: `${SEARCH_AGAIN[stop?.when ?? 'again']} to read ${n === 1 ? 'it' : 'them'}` };
 }
 
@@ -257,7 +257,7 @@ function renderMatches(host, data, scope) {
     <p class="notice">These deployments share a selector in the recorded local analysis. Selectors can collide; code behavior requires review${data.signature ? '.' : '. No unique signature is known locally for this selector.'}</p>
     ${ranked ? holdingsNotice(data, info) : ''}
     ${coverageHtml(data.coverage)}
-    ${rows.length ? html`<div class="tablewrap"><table class="simple function-search-table ${ranked ? 'function-search-table-ranked' : ''}"><thead><tr>${ranked ? html`<th class="num">Rank</th>` : ''}<th>Chain</th><th>Deployment</th>${ranked ? html`<th class="num">Held now</th>` : ''}<th>Interface location</th><th>Implementation</th></tr></thead><tbody>${rows.map((row, i) => html`<tr>${ranked ? html`<td class="num">${row.heldUsd > 0 ? num(info.first + i) : '—'}</td>` : ''}<td>${chainBadge(row.chainId)}</td><td>${row.name ? html`<strong class="function-search-name">${row.name}</strong>` : ''}<div class="function-search-address">${functionExplorerAddress(row.chainId, row.address)}<button type="button" class="link" data-function-copy="${row.address}" aria-label="${`Copy deployment address ${row.address}`}">Copy</button></div></td>${ranked ? html`<td class="num">${heldCell(row, data.holdings?.stopped)}</td>` : ''}<td>${MATCH_LABELS[row.match] || row.match}</td><td>${row.implementation ? html`<div class="function-search-address">${functionExplorerAddress(row.chainId, row.implementation)}<button type="button" class="link" data-function-copy="${row.implementation}" aria-label="${`Copy implementation address ${row.implementation}`}">Copy</button></div>` : html`<span class="faint">—</span>`}</td></tr>`)}</tbody></table></div>` : html`<p class="function-search-empty">${info.total ? 'This page has no rows. Use the pagination controls to return to the indexed results.' : 'No deployments in the selected scope have this selector in the analyzed index. Other deployments may be absent from the local analysis.'}</p>`}
+    ${rows.length ? html`<div class="tablewrap"><table class="simple function-search-table ${ranked ? 'function-search-table-ranked' : ''}"><thead><tr>${ranked ? html`<th class="num">Rank</th>` : ''}<th>Chain</th><th>Deployment</th>${ranked ? html`<th class="num">Held now</th>` : ''}<th>Interface location</th><th>Implementation</th></tr></thead><tbody>${rows.map((row, i) => html`<tr>${ranked ? html`<td class="num">${row.heldUsd > 0 ? num(info.first + i) : '—'}</td>` : ''}<td>${chainBadge(row.chainId)}</td><td>${row.name ? html`<strong class="function-search-name">${nameBreaks(row.name)}</strong>` : ''}<div class="function-search-address">${functionExplorerAddress(row.chainId, row.address)}<button type="button" class="link" data-function-copy="${row.address}" aria-label="${`Copy deployment address ${row.address}`}">Copy</button></div></td>${ranked ? html`<td class="num">${heldCell(row, data.holdings?.stopped)}</td>` : ''}<td>${MATCH_LABELS[row.match] || row.match}</td><td>${row.implementation ? html`<div class="function-search-address">${functionExplorerAddress(row.chainId, row.implementation)}<button type="button" class="link" data-function-copy="${row.implementation}" aria-label="${`Copy implementation address ${row.implementation}`}">Copy</button></div>` : html`<span class="faint">—</span>`}</td></tr>`)}</tbody></table></div>` : html`<p class="function-search-empty">${info.total ? 'This page has no rows. Use the pagination controls to return to the indexed results.' : 'No deployments in the selected scope have this selector in the analyzed index. Other deployments may be absent from the local analysis.'}</p>`}
     ${info.total > info.pageSize || info.page > 1 ? html`<nav class="function-search-pagination" aria-label="Function search result pages"><span class="hint">${rows.length ? `${num(info.first)}–${num(info.last)} of ${num(info.total)}` : `Page ${num(info.page)} has no rows`}</span><div class="pager">${info.previous !== null ? html`<button type="button" class="ghost" data-function-page="${info.previous}">Previous</button>` : ''}<span class="pageof">Page ${num(info.page)} of ${num(info.pages)}</span>${info.next !== null ? html`<button type="button" class="ghost" data-function-page="${info.next}">Next</button>` : ''}</div></nav>` : ''}
   </section>`);
 }

@@ -26,8 +26,8 @@ const message = (e) => e?.message || String(e);
 const live = (s) => !s.ac.signal.aborted && s.el.isConnected;
 const validId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id);
 
-registerView({ id: 'code', title: 'Code', nav: 'Code', order: 15, render: renderCode });
-registerView({ id: 'incident', title: 'Incident Review', nav: 'Incident Review', order: 35, render: renderIncident });
+registerView({ id: 'code', title: 'Code', nav: 'Code', order: 12, group: 'search', icon: 'code', render: renderCode });
+registerView({ id: 'incident', title: 'Incident Review', nav: 'Incident Review', order: 25, group: 'investigate', icon: 'shield', render: renderIncident });
 
 function chainOptions(selected = 1) {
   return CHAIN_IDS.map((id) => html`<option value="${id}" ${id === Number(selected) ? html`selected` : ''}>${chainName(id)}</option>`);
@@ -188,7 +188,8 @@ function updateReviewScope(s) {
   if (!live(s)) return;
   const status = $('[data-incident-config]', s.el);
   const inventory = s.inventoryState;
-  status.textContent = !s.config?.canReview ? s.config?.reason || 'Admin sign-in is required for private incident review.'
+  // Without review access the Review availability panel gives the reason; this line stays empty rather than repeat it.
+  status.textContent = !s.config?.canReview ? ''
     : Array.isArray(inventory?.entries) && inventory.entries.length ? 'Load an incident contract and historical block. Compare against your saved approved inventory across the five supported chains.'
       : 'You can load the incident’s historical code now. Add and save approved deployments in the inventory panel to enable comparison.';
   const counts = savedInventoryCounts(s);
@@ -338,8 +339,9 @@ async function openReview(s, id) {
       if (busyReview(r)) s.timer = setTimeout(poll, 2000);
     } catch (e) {
       if (!live(s) || own !== s.generation) return;
-      errorAt($('[data-review-error]', s.el), e);
-      setHTML($('[data-review-summary]', s.el), html`<button type="button" class="ghost" data-review-retry>Retry loading review</button>`);
+      // the reason first, then the way out of it
+      $('[data-review-error]', s.el).textContent = '';
+      setHTML($('[data-review-summary]', s.el), html`<p class="err-text" role="alert">${message(e)}</p><button type="button" class="ghost" data-review-retry>Retry loading review</button>`);
       $('[data-review-retry]', s.el).addEventListener('click', () => void poll(), { signal: s.ac.signal, once: true });
     }
   }

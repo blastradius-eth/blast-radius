@@ -8,6 +8,7 @@ import {
   api,
   every,
   html,
+  keepShort,
   on,
   plural,
   registerDrawerSection,
@@ -42,7 +43,7 @@ registerResultColumn({
     if (!c) return html`<span class="faint">—</span>`;
     const best = bestContact(c);
     return html`<div class="ct-team">
-        ${c.team ? html`<span class="ct-name" title="${`From ${teamOrigin(c.team)}`}">${c.team.name}</span>` : html`<span class="ct-name unknown">unknown</span>`}
+        ${c.team ? html`<span class="ct-name" title="${`From ${teamOrigin(c.team)}`}">${keepShort(c.team.name)}</span>` : html`<span class="ct-name unknown">unknown</span>`}
         ${confBadge(c.confidence)}
       </div>
       ${best
@@ -80,7 +81,7 @@ registerResultAction({
   run: (r, rows) => openPlan(r, rows),
 });
 
-registerView({ id: 'contacts', title: 'Contacts', nav: 'Contacts', order: 60, render: renderRegistryView });
+registerView({ id: 'contacts', title: 'Contacts', nav: 'Contacts', order: 60, group: 'investigate', icon: 'contacts', render: renderRegistryView });
 
 // When the enricher left lookups to a background job, say so, follow the job, and offer the plan when it is done.
 let stopFollow = null;

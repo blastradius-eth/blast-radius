@@ -3,11 +3,13 @@
    the viewer places them by that height (it measures the real one once) and keeps only the rows in view in the page. */
 
 details.bc-code { margin-top: 18px; }
+details.bc-code > summary > .faint { white-space: nowrap; } /* "(11,063 bytes)" never leaves "bytes)" alone */
 .bc-code .bc-tabs { flex-wrap: wrap; margin: 0 0 10px; }
 .bc-code .bc-tabs .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .bc-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 8px; }
-.bc-toolbar .ghost { padding: 5px 10px; font-size: 12.5px; }
+/* the buttons are as tall as the find field and the function select beside them */
+.bc-toolbar .ghost { padding: 5px 10px; font-size: 12.5px; min-height: var(--control-h); }
 .bc-toolbar .ghost[aria-disabled='true'] { opacity: 0.55; cursor: default; }
 .bc-findbox { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 240px; min-width: 0; }
 input.bc-find {
@@ -16,14 +18,16 @@ input.bc-find {
   width: 100%;
   font: 12.5px var(--mono);
   color: var(--text);
-  background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
   border-radius: 8px;
   padding: 6px 9px;
 }
-.bc-iconbtn { min-width: 32px; }
+.bc-iconbtn { min-width: var(--control-h); justify-content: center; }
+.bc-toolbar .bc-iconbtn { padding: 0; }
 .bc-count { font-size: 12px; min-width: 7ch; font-variant-numeric: tabular-nums; white-space: nowrap; }
 select.bc-fnsel { width: auto; max-width: min(340px, 100%); font: 12.5px var(--mono); padding: 5px 8px; }
+.bc-foldpair { display: inline-flex; gap: 8px; } /* Collapse all and Expand all wrap together, never split over two lines */
 
 .bc-summary { margin: 2px 0 6px; }
 .bc-incomplete { margin: 6px 0 10px; padding: 10px 12px; }
@@ -84,6 +88,14 @@ a.badge.bc-declink:hover, a.badge.bc-declink:focus-visible { text-decoration: un
   .bc-ln { width: 4.4em; padding-right: 6px; }
   .bc-fold { left: 4.4em; }
   .bc-findbox { flex-basis: 100%; }
+  /* 16 px, so iOS does not zoom in when the field or the select takes focus */
+  input.bc-find, select.bc-fnsel { font-size: 16px; }
+  /* in the sans face: in 16 px monospace the chosen function's signature was cut off */
+  select.bc-fnsel { font-family: var(--sans); flex: 1 1 100%; min-width: 0; max-width: 100%; } /* a row of its own, edge to edge */
+  /* touch-sized like the app's other phone buttons (40 px, style.css; the 36 px rule above outranked it), with the find
+     field and the select as tall as them, so each row stays even; the arrow buttons stay square */
+  .bc-toolbar .ghost, input.bc-find, select.bc-fnsel { min-height: 40px; }
+  .bc-iconbtn { min-width: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bc-scroll { scroll-behavior: auto; }

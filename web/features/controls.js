@@ -443,40 +443,44 @@ function triageBody(result, t, busyNote) {
   const pct = (v) => (t.total > 0 ? (100 * v) / t.total : 0);
   return html`
     <p class="muted">${plural(result.results.length, 'row')} · ${usd(t.total)} at risk · control read at the latest block, not at the list's valuation block.</p>
-    <table class="simple ctl-triage">
-      <thead>
-        <tr><th>Control</th><th class="num">Rows</th><th class="num">Value at risk</th><th>Share of value</th><th class="num">Paused</th><th class="num">Pausable</th><th class="num">Upgradeable</th></tr>
-      </thead>
-      <tbody>
-        ${t.buckets.map(
-          (b) => html`<tr>
-            <td><span class="ctl-kind ctl-k-${b.kind}">${KIND_LABEL[b.kind]}</span><div class="faint small">${KIND_HINT[b.kind]}</div></td>
-            <td class="num">${num(b.rows)}</td>
-            <td class="num">${usd(b.usd)}</td>
-            <td><div class="ctl-bar" aria-hidden="true"><span class="ctl-k-${b.kind}" data-w="${pct(b.usd)}"></span></div><span class="small">${Math.round(pct(b.usd))}%</span></td>
-            <td class="num">${num(b.paused)}</td>
-            <td class="num">${num(b.pausable)}</td>
-            <td class="num">${num(b.upgradeable)}</td>
-          </tr>`,
-        )}
-      </tbody>
-    </table>
+    <div class="tablewrap">
+      <table class="simple ctl-triage">
+        <thead>
+          <tr><th>Control</th><th class="num">Rows</th><th class="num">Value at risk</th><th>Share of value</th><th class="num">Paused</th><th class="num">Pausable</th><th class="num">Upgradeable</th></tr>
+        </thead>
+        <tbody>
+          ${t.buckets.map(
+            (b) => html`<tr>
+              <td><span class="ctl-kind ctl-k-${b.kind}">${KIND_LABEL[b.kind]}</span><div class="faint small">${KIND_HINT[b.kind]}</div></td>
+              <td class="num">${num(b.rows)}</td>
+              <td class="num">${usd(b.usd)}</td>
+              <td><div class="ctl-bar" aria-hidden="true"><span class="ctl-k-${b.kind}" data-w="${pct(b.usd)}"></span></div><span class="small">${Math.round(pct(b.usd))}%</span></td>
+              <td class="num">${num(b.paused)}</td>
+              <td class="num">${num(b.pausable)}</td>
+              <td class="num">${num(b.upgradeable)}</td>
+            </tr>`,
+          )}
+        </tbody>
+      </table>
+    </div>
     ${t.top.length
       ? html`<h3 class="ctl-h">Controllers holding the most value</h3>
-          <table class="simple">
-            <thead><tr><th>Controller</th><th>What it is</th><th class="num">Rows</th><th class="num">Value</th></tr></thead>
-            <tbody>
-              ${t.top.map((x) => {
-                const app = x.kind === 'safe' ? safeAppUrl(x.chainId, x.address) : null;
-                return html`<tr>
-                  <td>${addrLink(x.chainId, x.address)}${app ? html` <a class="ctl-ext" href="${app}" target="_blank" rel="noopener noreferrer">Safe app ↗</a>` : ''}</td>
-                  <td>${x.text || KIND_LABEL[x.kind] || '?'}</td>
-                  <td class="num">${num(x.rows)}</td>
-                  <td class="num">${usd(x.usd)}</td>
-                </tr>`;
-              })}
-            </tbody>
-          </table>`
+          <div class="tablewrap">
+            <table class="simple">
+              <thead><tr><th>Controller</th><th>What it is</th><th class="num">Rows</th><th class="num">Value</th></tr></thead>
+              <tbody>
+                ${t.top.map((x) => {
+                  const app = x.kind === 'safe' ? safeAppUrl(x.chainId, x.address) : null;
+                  return html`<tr>
+                    <td>${addrLink(x.chainId, x.address)}${app ? html` <a class="ctl-ext" href="${app}" target="_blank" rel="noopener noreferrer">Safe app ↗</a>` : ''}</td>
+                    <td>${x.text || KIND_LABEL[x.kind] || '?'}</td>
+                    <td class="num">${num(x.rows)}</td>
+                    <td class="num">${usd(x.usd)}</td>
+                  </tr>`;
+                })}
+              </tbody>
+            </table>
+          </div>`
       : ''}
     ${missing
       ? html`<div class="notice ctl-missing">

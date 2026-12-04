@@ -20,10 +20,11 @@ let lookupDenied = false;
 const wired = new WeakSet();
 const PENDING_LABEL = { blockscout: 'Blockscout tags', deployer: 'creator', 'security.txt': "the team's security.txt", 'declared-security.txt': 'the security.txt of the domain its own source names' };
 
-const link = (chainId, address) => html`<a class="mono" href="#/contract/${chainId}/${address}">${short(address)}</a>`;
+// (class shortaddr: a short address is one word, never broken after its "…"; on the link itself, which keeps its underline)
+const link = (chainId, address) => html`<a class="mono shortaddr" href="#/contract/${chainId}/${address}">${short(address)}</a>`;
 const ext = (chainId, address) => {
   const u = explorerUrl(chainId, address);
-  return u ? html`<a class="mono" href="${u}" target="_blank" rel="noopener noreferrer" title="${address}">${short(address)} ↗</a>` : html`<span class="mono">${address}</span>`;
+  return u ? html`<a class="mono shortaddr" href="${u}" target="_blank" rel="noopener noreferrer" title="${address}">${short(address)} ↗</a>` : html`<span class="mono">${address}</span>`;
 };
 const when = (t) => (Number(t) > 0 ? html`<span title="${dateTime(t)}">${relTime(t)}</span>` : html`<span class="faint">never</span>`);
 const srcLink = (u) => {
@@ -53,7 +54,7 @@ function provenance(d) {
         ? html`<span class="err-text">failed: ${v.error ?? ''}</span>`
         : !tags.length && !notes.length
           ? html`<span class="faint">no tags</span>`
-          : html`${tags.map((t) => t.name).slice(0, 5).join(' · ')}${notes.slice(0, 2).map((t) => html`<div class="faint">note: ${t.note}</div>`)}`;
+          : html`${tags.map((t) => t.name).slice(0, 5).join('\u00a0· ')}${notes.slice(0, 2).map((t) => html`<div class="faint">note: ${t.note}</div>`)}`;
     rows.push(html`<tr><td>${label}</td><td>${what}</td><td>${when(v.fetchedAt)}</td><td>${srcLink(v.url)}</td></tr>`);
   };
   bsRow('Blockscout tags', s.blockscout.metadata);
@@ -65,7 +66,7 @@ function provenance(d) {
     rows.push(
       html`<tr>
         <td>Blockscout address</td>
-        <td>${a.status === 'ok' ? [a.data?.name, a.data?.ens].filter(Boolean).join(' · ') || html`<span class="faint">no name</span>` : a.status === 'error' ? html`<span class="err-text">failed: ${a.error ?? ''}</span>` : html`<span class="faint">unknown to Blockscout</span>`}</td>
+        <td>${a.status === 'ok' ? [a.data?.name, a.data?.ens].filter(Boolean).join('\u00a0· ') || html`<span class="faint">no name</span>` : a.status === 'error' ? html`<span class="err-text">failed: ${a.error ?? ''}</span>` : html`<span class="faint">unknown to Blockscout</span>`}</td>
         <td>${when(a.fetchedAt)}</td>
         <td>${srcLink(a.url)}</td>
       </tr>`,

@@ -227,14 +227,17 @@ export function renderRegistryView(el, params) {
     if (del) {
       if (isBusy(del)) return; // deleting already
       // Two presses: the first arms the button for 8 s, the second deletes.
+      const disarm = (b) => {
+        b.textContent = 'Delete';
+        b.setAttribute('aria-label', b.dataset.label ?? 'Delete');
+        b.classList.remove('ct-armed');
+      };
       if (S.armed !== del) {
-        const disarm = (b) => {
-          b.textContent = 'Delete';
-          b.setAttribute('aria-label', b.dataset.label ?? 'Delete');
-        };
         if (S.armed) disarm(S.armed);
         S.armed = del;
         del.dataset.label ??= del.getAttribute('aria-label') ?? 'Delete';
+        // The class styles the armed state (contacts.css), whatever the label says.
+        del.classList.add('ct-armed');
         del.textContent = 'Press again to delete';
         del.setAttribute('aria-label', `Press again to ${del.dataset.label.replace(/^Delete\b/, 'delete')}`);
         setTimeout(() => {
@@ -261,6 +264,8 @@ export function renderRegistryView(el, params) {
         focusEntry(nextId, 'del');
       } catch (err) {
         setBusy(del, false);
+        // not armed any more: it reads Delete again, and the next press arms it
+        disarm(del);
         toast(err?.message ?? String(err), { kind: 'error' });
       }
     }

@@ -19,9 +19,11 @@ import {
   explorerUrl,
   guard,
   html,
+  icon,
   isAddr,
   isBusy,
   loader,
+  NAV_GROUPS,
   navBadges,
   num,
   on,
@@ -96,7 +98,12 @@ function focusAnchor(h) {
   return true;
 }
 
+/** Closes the menu below 1100 px (set by wireMenu): the router calls it before every render, so the page it renders
+ * is never inert under a menu that closes later, and focus can land on it. */
+let closeMenu = () => {};
+
 function handleLocation() {
+  closeMenu();
   if (isAnchor(location.hash)) {
     // An in-page anchor reached by URL: keep the page as it is (render the default view on a fresh load), restore the
     // route in the address bar, and move focus to the target.
@@ -155,11 +162,9 @@ async function renderView(r, { initial = false } = {}) {
     document.title = 'Not found · Blast Radius';
     setHTML(
       el,
-      html`<div class="card empty">
-        <p>There is no page at <code>#/${r.id}</code>.</p>
-        <p class="faint">It may belong to a feature module that is not loaded or failed to load.</p>
-        <p><a href="#/${DEFAULT_VIEW}">Go to search</a></p>
-      </div>`,
+      html`<h1 class="page-title">Page not found</h1>
+        <p class="lede">There is no page at <code>#/${r.id}</code>. It may belong to a feature module that is not loaded or failed to load.</p>
+        <p><a class="ghost" href="#/${DEFAULT_VIEW}">Go to search</a></p>`,
     );
     return;
   }
@@ -216,16 +221,79 @@ function setActiveNav(id) {
   }
 }
 
+/** The nav: the views that have a nav link, in the sections of NAV_GROUPS (a labelled list each), with their icons. */
 function buildNav() {
   const items = views().filter((v) => v.nav !== false);
+  const groups = NAV_GROUPS.map((g) => ({ ...g, items: items.filter((v) => v.group === g.id) })).filter((g) => g.items.length);
+  const link = (v) =>
+    html`<li><a href="#/${v.id}" data-nav="${v.id}">${icon(v.icon)}<span class="nlabel">${typeof v.nav === 'string' ? v.nav : v.title}</span><span class="nbadges" data-badges="${v.id}"></span></a></li>`;
   setHTML(
     $('#nav'),
-    html`${items.map(
-      (v) => html`<a href="#/${v.id}" data-nav="${v.id}"><span>${typeof v.nav === 'string' ? v.nav : v.title}</span><span class="nbadges" data-badges="${v.id}"></span></a>`,
+    html`${groups.map((g) =>
+      g.label
+        ? html`<div class="nav-group nav-${g.id}"><span class="nav-label" id="nav-label-${g.id}">${g.label}</span><ul aria-labelledby="nav-label-${g.id}">${g.items.map(link)}</ul></div>`
+        : html`<div class="nav-group nav-${g.id}"><ul>${g.items.map(link)}</ul></div>`,
     )}`,
   );
   setActiveNav(R.view?.id);
   for (const b of navBadges()) paintBadge(b);
+}
+
+/**
+ * The menu below 1100 px: the menu button opens the nav over the page (body.menu-open; the page behind is inert and
+ * does not scroll). Following a link, Escape, Back, or widening the window to the sidebar layout closes it.
+ */
+function wireMenu() {
+  const btn = $('#menu-btn');
+  const panel = $('#sidenav');
+  if (!btn || !panel) return;
+  const wide = window.matchMedia('(min-width: 1100px)');
+  const isOpen = () => document.body.classList.contains('menu-open');
+  // The button keeps one name ("Menu"); aria-expanded says whether the menu is open. The page behind an open menu is
+  // inert, the skip link included (its target is inert too), and it stays inert under an open contract drawer.
+  const set = (open, { focus = true } = {}) => {
+    if (open === isOpen()) return;
+    // The scroll lock takes away a classic (always-shown) page scrollbar: style.css gives its width back, so nothing
+    // moves. Measured here, while the scrollbar is still there.
+    document.documentElement.style.setProperty('--lock-gap', open ? `${window.innerWidth - document.documentElement.clientWidth}px` : '0px');
+    document.body.classList.toggle('menu-open', open);
+    btn.setAttribute('aria-expanded', String(open));
+    for (const el of [$('.skip'), $('#banners'), $('#app')]) if (el) el.inert = open || document.body.classList.contains('drawer-open');
+    if (!focus) return;
+    if (open) ($('#nav a.active') ?? $('#nav a'))?.focus({ preventScroll: true });
+    else btn.focus({ preventScroll: true });
+  };
+  btn.addEventListener('click', () => set(!isOpen()));
+  // A link in the menu or the top bar (the brand) closes it before the page changes, so the router can move focus to
+  // the new page.
+  ($('#top') ?? panel).addEventListener('click', (e) => {
+    const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
+    if (!a || !isOpen()) return;
+    set(false, { focus: false });
+    const href = a.getAttribute('href') ?? '';
+    // The page on screen: no route change moves focus, so it goes to the page here.
+    if (href === location.hash) $('#app')?.focus({ preventScroll: true });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isOpen()) {
+      e.preventDefault();
+      set(false);
+    }
+  });
+  closeMenu = () => set(false, { focus: false });
+  // Crossing 1100 px hides the control that may have focus (a sidebar link below it, the menu button from it): hand it
+  // to the counterpart that is shown now. This runs before the browser takes focus off the hidden control (it blurs it
+  // to <body> later), so focus counts as kept only on a control that is still shown.
+  let navFocus = false;
+  document.addEventListener('focusin', (e) => {
+    navFocus = panel.contains(e.target) || e.target === btn;
+  });
+  wide.addEventListener('change', () => {
+    if (wide.matches) set(false, { focus: false });
+    const a = document.activeElement;
+    if (!navFocus || (a && a !== document.body && a.getClientRects().length)) return;
+    (wide.matches ? ($('#nav a.active') ?? $('#nav a')) : btn)?.focus({ preventScroll: true });
+  });
 }
 
 const badgeValues = new Map();
@@ -336,12 +404,14 @@ function paintPill() {
   const verified = per.reduce((t, c) => t + c.verified, 0);
   const queued = Object.values(s.byChain ?? {}).reduce((t, c) => t + (c.queued ?? 0), 0);
   const jobs = activeJobs() ?? 0;
-  const where = per.length > 1 ? plural(per.length, 'chain') : per.length === 1 ? chainName(per[0].id) : 'Nothing indexed yet';
+  const where = per.length > 1 ? plural(per.length, 'chain') : per.length === 1 ? chainName(per[0].id) : 'nothing yet';
+  // One figure per line, its name on the left and the number on the right, so nothing wraps in the sidebar.
+  const row = (label, n) => html`<span class="pill-row"><span>${label}</span><b>${num(n)}</b></span>`;
   setHTML(
     pill,
-    html`<span class="dot ${jobs ? 'busy' : ''}"></span>${where}${indexed ? html` · <b>${num(indexed)}</b> contracts · <b>${num(verified)}</b> verified` : ''}${queued
-      ? html` · ${num(queued)} queued`
-      : ''}${jobs ? html` · ${plural(jobs, 'job')} active` : ''}`,
+    html`<span class="pill-head"><span class="dot ${jobs ? 'busy' : ''}"></span>Index<span class="pill-where">${where}</span></span>${indexed
+      ? html`${row('Contracts', indexed)}${row('Verified', verified)}`
+      : ''}${queued ? row('Queued', queued) : ''}${jobs ? row(jobs === 1 ? 'Job active' : 'Jobs active', jobs) : ''}`,
   );
   pill.title = `What the local index covers (open the Index page)\n${per
     .map((c) => `${chainName(c.id)}: ${num(c.indexed)} contracts, ${num(c.verified)} verified, ${num(c.queued ?? 0)} queued`)
@@ -366,7 +436,7 @@ function showDrawerUI() {
   R.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $('#scrim').hidden = false;
   d.hidden = false;
-  for (const el of [$('#top'), $('#banners'), $('#app')]) if (el) el.inert = true;
+  for (const el of [$('.skip'), $('#top'), $('#banners'), $('#app')]) if (el) el.inert = true;
   document.body.classList.add('drawer-open');
   d.focus({ preventScroll: true });
 }
@@ -378,14 +448,16 @@ function closeDrawerUI() {
   if (d.hidden) return;
   d.hidden = true;
   $('#scrim').hidden = true;
-  for (const el of [$('#top'), $('#banners'), $('#app')]) if (el) el.inert = false;
+  for (const el of [$('.skip'), $('#top'), $('#banners'), $('#app')]) if (el) el.inert = false;
   document.body.classList.remove('drawer-open');
   d.replaceChildren();
   const back = R.returnFocus;
   R.returnFocus = null;
-  // A drawer opened from a deep link (or reached with Back) has nothing to return to: focus the page's main region.
-  if (back && back !== document.body && document.contains(back)) back.focus({ preventScroll: true });
-  else $('#app')?.focus({ preventScroll: true });
+  // A drawer opened from a deep link (or reached with Back) has nothing to return to: focus the page's main region. So
+  // does one whose opener is hidden by now (a link of the menu, which closed): it cannot take focus back.
+  const ok = back && back !== document.body && document.contains(back);
+  if (ok) back.focus({ preventScroll: true });
+  if (!ok || document.activeElement !== back) $('#app')?.focus({ preventScroll: true });
 }
 
 /** Close the drawer the way the user expects: Back if we pushed its history entry, else restore the view's URL. */
@@ -636,9 +708,9 @@ async function loadFeatureModules(list) {
 /* ------------------------------------------------------------------ boot */
 
 /**
- * --header-h: the sticky header's height (0 while it is not sticky, below 760 px), so html's scroll-padding-top keeps
- * whatever focus or scrollIntoView brings into view from landing under the header. The nav wraps to two rows on
- * narrower desktops, so the height is measured, not assumed.
+ * --header-h: the sticky top bar's height below 1100 px (0 beside the sidebar, which is fixed, not sticky), so html's
+ * scroll-padding-top keeps whatever focus or scrollIntoView brings into view from landing under the bar. Measured, not
+ * assumed.
  */
 function trackHeaderHeight() {
   const top = $('#top');
@@ -747,6 +819,7 @@ let booted = false;
 
 async function boot() {
   wireShell();
+  wireMenu();
   trackHeaderHeight();
   const [health, chainList, modules, features] = await Promise.allSettled([api('/api/health'), api('/api/chains'), api('/api/web-modules'), api('/api/features')]);
   if (health.status === 'fulfilled') store.set('health', health.value);

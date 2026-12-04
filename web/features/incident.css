@@ -1,112 +1,254 @@
-.incident-page { min-width: 0; }
-.incident-intro { max-width: 780px; }
-.incident-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+/* Incident Review and Code. Only the design tokens of style.css, so the light and dark themes both work. The layout
+   follows the width the page and each form really have (container queries), not the viewport: beside the app's sidebar
+   (from 1100 px) a viewport breakpoint squeezed the two columns and the address field. */
+.incident-page { min-width: 0; container: incident-page / inline-size; }
+.incident-intro { max-width: 780px; min-width: 0; }
+.incident-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px 16px; margin-bottom: 20px; }
 .incident-header .page-title { margin-top: 0; }
-.incident-header .badge { flex: none; margin-top: 5px; }
-.incident-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
-.incident-sidebar { display: grid; gap: 18px; min-width: 0; }
-.incident-inventory-counts { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 12px 0; font-size: 12px; }
-.incident-inventory-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
-.incident-inventory-list { max-height: 330px; overflow-y: auto; overflow-wrap: anywhere; }
+/* the space under the heading is the header's own (20 px, as on the other pages): the lede adds none */
+.incident-header .lede { margin-bottom: 0; }
+.incident-header .badge { flex: none; margin: 6px 0 0; }
+/* the review's standing caveat: a warning callout in the tint of the shared warn banners (a thick left border on a
+   rounded box drew a bent bracket) */
+.incident-warning { margin: 0; padding: 12px 16px; font-size: 13.5px; border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: var(--warn-soft); }
+/* the review scope line between the caveat and the work area, apart from both (the work area keeps its distance when
+   the line is empty: a reader without review access gets the reason once, in the Review availability panel) */
+.incident-page > .incident-status { margin: 12px 0 0; font-size: 13.5px; }
+.incident-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; margin-top: 16px; }
+.incident-sidebar { display: grid; gap: 18px; min-width: 0; container: incident-side / inline-size; }
+@container incident-page (min-width: 920px) {
+  .incident-layout { grid-template-columns: minmax(0, 1fr) 320px; }
+}
+
+.incident-panel { padding: clamp(14px, 1.6vw, 20px); min-width: 0; }
+.incident-panel > h2, .incident-open > h2 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; margin-bottom: 12px; }
+.incident-seed-title { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; margin-bottom: 6px; }
+/* a title's description sits right under it, the form or list below it further away */
+.incident-panel > h2:has(+ .hint) { margin-bottom: 6px; }
+.incident-panel > h2 + .hint { margin-top: 0; }
+.incident-seed-title + .hint { margin: 0 0 16px; }
+.incident-panel p:first-child { margin-top: 0; }
+
+/* The address forms (Code, and step 1 of a review): chain, address and block in one row where the form is wide
+   enough; the block on a row of its own below that; one column on a phone. */
+.incident-page form.card { container: incident-form / inline-size; }
+.incident-form-grid { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 12px; align-items: end; }
+.incident-form-grid .field { min-width: 0; }
+@container incident-form (min-width: 440px) {
+  .incident-form-grid { grid-template-columns: 160px minmax(0, 1fr); }
+  .incident-form-grid .incident-block-field { grid-column: 1 / -1; }
+}
+/* the block column fits its placeholder ("Decimal block number"), the address column a whole address (340 px of text;
+   from 680 px, forms 680 to 725 px wide cut it off: about 760 to 800 px, and 1370 to 1430 px beside the sidebar) */
+@container incident-form (min-width: 730px) {
+  .incident-form-grid { grid-template-columns: 160px minmax(0, 1fr) 180px; }
+  .incident-form-grid .incident-block-field { grid-column: auto; }
+}
+.incident-target { border: 0; padding: 0; margin: 2px 0 16px; display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.incident-target legend { font-weight: 600; font-size: 13px; padding: 0; margin-bottom: 8px; }
+/* A textarea sits on its label's text baseline as an inline-block, which left 5 px under it: the note beside a select
+   stood 5 px higher, and a hint stood 10 px under its field. As a block it ends where its label ends. */
+.incident-page textarea { display: block; }
+.incident-actions { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.incident-actions .hint { margin: 0; }
+.incident-status { margin-top: 12px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.incident-status:empty { display: none; }
+.incident-status > p { margin: 0; }
+
+/* the inventory: counts per chain in even columns; the list's state on the left, Save on the right and Discard under
+   Save (a grid: in a wrapping row, 'Unsaved changes' and Save missed the 320 px side column by a pixel) */
+.incident-inventory-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px 10px; margin: 14px 0 0; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.incident-inventory-counts > span { white-space: nowrap; }
+.incident-inventory-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; align-items: center; margin: 14px 0 0; }
+.incident-inventory-toolbar .badge { justify-self: start; margin: 0; }
+.incident-inventory-toolbar [data-inventory-discard] { grid-column: 2; justify-self: end; }
+/* a panel too narrow for both on one row (a 320 px phone): the state above, Save and Discard side by side under it */
+@container incident-side (max-width: 306px) {
+  .incident-inventory-toolbar { grid-template-columns: auto auto; justify-content: start; column-gap: 14px; }
+  .incident-inventory-toolbar .badge { grid-column: 1 / -1; }
+  .incident-inventory-toolbar [data-inventory-discard] { grid-column: auto; }
+}
+/* ...but with nothing to discard (no unsaved changes), the count and Save share the row as everywhere else */
+@container incident-side (max-width: 306px) {
+  .incident-inventory-toolbar:not(:has(> .badge.warn)) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 10px; }
+}
+.incident-inventory-list { max-height: 330px; overflow-y: auto; overflow-wrap: anywhere; margin-top: 14px; }
+.incident-inventory-list > .hint { margin: 0; }
 .incident-inventory-list > ul { list-style: none; margin: 0; padding: 0; }
 .incident-inventory-list > ul > li { padding: 10px 0; border-top: 1px solid var(--border); }
 .incident-inventory-list details { font-size: 12px; margin-top: 4px; }
-.incident-inventory-list details ul { padding-left: 16px; }
+.incident-inventory-list summary { cursor: pointer; color: var(--muted); }
+.incident-inventory-list summary:hover { color: var(--text); }
+.incident-inventory-list details ul { padding-left: 16px; margin: 4px 0 0; }
 .incident-inventory-entry { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; }
-.incident-inventory-entry-actions { display: inline-flex; gap: 7px; }
+.incident-inventory-entry-actions { display: inline-flex; gap: 10px; }
 .incident-inventory-add { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
-.incident-inventory-add h3 { font-size: 14px; margin-bottom: 12px; }
-.incident-inventory-add .field { margin-bottom: 10px; }
-.incident-inventory-add .hint { margin-bottom: 12px; }
+.incident-inventory-add h3 { font-size: 14px; font-weight: 650; margin-bottom: 12px; }
+/* a field's hint right under it; the next field keeps the form's 12 px */
+.incident-inventory-add .field:has(+ .hint) { margin-bottom: 0; }
+.incident-inventory-add .hint { margin: 5px 0 12px; }
+/* tall enough for the placeholder (three lines in the side column), so the empty field draws no scrollbar */
+.incident-inventory-add textarea { min-height: calc(4.5em + 14px); }
 .incident-inventory-import { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 13px; }
-.incident-inventory-import textarea { font-size: 11px; }
+.incident-inventory-import summary { cursor: pointer; color: var(--muted); font-weight: 580; }
+.incident-inventory-import summary:hover { color: var(--text); }
+.incident-inventory-import[open] summary { margin-bottom: 10px; }
+.incident-inventory-import .hint { margin: 0 0 10px; }
+.incident-inventory-import textarea { font-size: 12px; }
 .incident-inventory-toolbar button[aria-disabled='true'] { opacity: 0.55; cursor: default; }
 [data-review-start]:disabled { opacity: 0.55; cursor: default; }
-.incident-panel { padding: 18px 20px; min-width: 0; }
-.incident-panel > h2, .incident-open > h2 { font-size: 17px; margin-bottom: 12px; }
-.incident-seed-title { font-size: 17px; margin-bottom: 10px; }
-.incident-open > h3 { font-size: 15px; margin-bottom: 12px; }
-.incident-panel p:first-child { margin-top: 0; }
-.incident-form-grid { display: grid; grid-template-columns: 170px minmax(0, 1fr) 160px; gap: 12px; align-items: end; }
-.incident-form-grid .field { min-width: 0; }
-.incident-target { border: 0; padding: 0; margin: 0 0 14px; display: flex; flex-wrap: wrap; gap: 12px; }
-.incident-target legend { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
-.incident-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.incident-status { margin-top: 14px; overflow-wrap: anywhere; }
-.incident-status:empty { display: none; }
+
 .incident-open { margin-top: 24px; min-width: 0; }
+.incident-open > h3, h3.incident-open { font-size: 15px; font-weight: 650; margin-bottom: 12px; }
 .incident-open > .hint { margin-bottom: 12px; }
+h3.incident-open:has(+ .hint) { margin-bottom: 4px; }
+/* step 2 of a review, below step 1's evidence and code: a rule between the steps */
+.incident-open + .incident-open { padding-top: 22px; border-top: 1px solid var(--border); }
+fieldset.chainpick.incident-open { margin-top: 18px; }
 .incident-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; font-size: 13px; margin: 0; }
 .incident-meta dt { color: var(--muted); }
 .incident-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+/* Each header on one line where the page has room for that; on a narrower page 'Checked / approved' may wrap, so the
+   table still fits its card (unbroken, it scrolled from 641 to 675 px). A wrapped header keeps its last line on the
+   others'. */
 .incident-chain-status { width: 100%; }
+.incident-chain-status th { vertical-align: bottom; }
+@container incident-page (min-width: 720px) {
+  .incident-chain-status th { white-space: nowrap; }
+}
 .incident-chain-status td { vertical-align: top; }
 .incident-chain-note { display: block; max-width: 300px; margin-top: 3px; }
-.incident-warning { border-left: 3px solid var(--warn); }
+/* Where the six columns would scroll sideways (phones), one block per chain, as the app's other tables stack: the chain
+   and its availability (the reason under it; the chain as wide as the widest chain badge, BASE, so the availabilities
+   line up), the snapshot, then the three counts under their labels (the first column wider, so 'Checked / approved'
+   keeps one line from 360 px; where it wraps, its value stays level with the others). The header row stays in the page
+   for screen readers, and the labels drawn here have empty alternative text, so they are not read twice. */
+[data-review-chains] { container: incident-chains / inline-size; }
+@container incident-chains (max-width: 520px) {
+  .incident-chain-status, .incident-chain-status tbody { display: block; }
+  .incident-chain-status thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .incident-chain-status tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 12px; padding: 12px 0; }
+  .incident-chain-status tbody tr:first-child { padding-top: 0; }
+  .incident-chain-status tbody tr:last-child { padding-bottom: 0; }
+  .incident-chain-status tbody tr + tr { border-top: 1px solid var(--border); }
+  table.simple.incident-chain-status :is(td, td.num) { display: block; padding: 0; border: 0; text-align: left; }
+  .incident-chain-status td:nth-child(1) { flex: none; min-width: 45px; }
+  .incident-chain-status td:nth-child(2) { flex: 1 1 0; min-width: 0; }
+  .incident-chain-status td:nth-child(3) { flex: 1 1 100%; min-width: 0; }
+  /* (a count keeps its automatic minimum width, its label's longest word, so a label never overruns its column) */
+  .incident-chain-status td:nth-child(n + 4) { flex: 3 1 0; align-self: flex-end; }
+  .incident-chain-status td:nth-child(4) { flex-grow: 5; }
+  .incident-chain-status .incident-chain-note { max-width: none; }
+  .incident-chain-status td:nth-child(n + 3)::before { display: block; margin-bottom: 2px; font-size: 12px; font-weight: 620; color: var(--muted); }
+  .incident-chain-status td:nth-child(3)::before { content: 'Snapshot'; content: 'Snapshot' / ''; }
+  .incident-chain-status td:nth-child(4)::before { content: 'Checked / approved'; content: 'Checked / approved' / ''; }
+  .incident-chain-status td:nth-child(5)::before { content: 'Matched'; content: 'Matched' / ''; }
+  .incident-chain-status td:nth-child(6)::before { content: 'Unresolved'; content: 'Unresolved' / ''; }
+}
 .incident-functions { margin-top: 14px; }
 .incident-functions .hint { margin-bottom: 12px; }
-.incident-evidence { min-height: 82px; font-family: var(--sans); }
-.incident-match { border-top: 1px solid var(--border); padding-top: 18px; margin-top: 18px; }
+.incident-evidence { min-height: max(82px, calc(4.5em + 14px)); font-family: var(--sans); }
+/* each match is the container its analyst form follows (below) */
+.incident-match { border-top: 1px solid var(--border); padding-top: 18px; margin-top: 18px; container: incident-match / inline-size; }
 .incident-match-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
-.incident-match-head h3 { font-size: 15px; overflow-wrap: anywhere; }
+.incident-match-head h3 { font-size: 15px; font-weight: 650; min-width: 0; overflow-wrap: anywhere; }
 .incident-match-head .badge:last-child { margin-left: auto; }
 .incident-exposure { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+/* a status badge wraps inside its column instead of running into the next one; below 740 px (each column under the
+   233 px a badge needs) the three figures stack */
+.incident-exposure .badge { max-width: 100%; white-space: normal; }
+@container incident-match (max-width: 739.98px) { .incident-exposure { grid-template-columns: minmax(0, 1fr); } }
 .incident-exposure > section { min-width: 0; border-top: 2px solid var(--border-strong); padding-top: 10px; }
 .incident-exposure h4 { font-size: 13px; margin: 0 0 5px; }
-.incident-exposure .incident-amount { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.incident-exposure .incident-amount { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .incident-finding { font-size: 16px; font-weight: 650; line-height: 1.35; margin-bottom: 5px; }
 .incident-finding-notes { font-size: 12px; }
 .incident-exposure .incident-observed-assets { list-style: none; padding: 0; margin: 12px 0; }
 .incident-observed-assets li { padding: 8px 0; border-top: 1px solid var(--border); }
 .incident-observed-assets li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
-.incident-observed-assets strong { font-size: 13px; }
-.incident-asset-value { font-size: 12px; color: var(--muted); }
+.incident-observed-assets strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+.incident-asset-value { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .incident-exposure .hint { margin-top: 4px; }
 .incident-exposure details { margin-top: 8px; font-size: 12px; }
+.incident-match summary { cursor: pointer; }
 .incident-exposure ul, .incident-notes { padding-left: 18px; margin: 8px 0; }
 .incident-exposure li, .incident-notes li { overflow-wrap: anywhere; }
 .incident-pool { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
 .incident-asset-source { display: block; }
-.incident-review-form { display: grid; grid-template-columns: 175px minmax(0, 1fr) auto; gap: 10px; align-items: end; margin-top: 16px; }
+/* The analyst's verdict follows the width of its match: select, note and button in one row (one 36 px height) where the
+   note keeps room for its one-line placeholder; below that, Save under the select and the note; one column on a phone.
+   (In one row at 641 to 680 px the empty note wrapped its placeholder and drew a scrollbar.) */
+.incident-review-form { display: grid; grid-template-columns: 175px minmax(0, 1fr); gap: 12px; align-items: end; margin-top: 16px; }
+@container incident-match (min-width: 620px) {
+  .incident-review-form { grid-template-columns: 175px minmax(0, 1fr) auto; }
+}
 .incident-review-form .field { margin-bottom: 0; }
-.incident-review-form textarea { min-height: 39px; font-family: var(--sans); }
+.incident-review-form textarea { min-height: var(--control-h); font-family: var(--sans); }
+.incident-review-form .ghost { min-height: var(--control-h); justify-self: start; }
 .incident-recent { list-style: none; padding: 0; margin: 0; }
 .incident-recent li { padding: 10px 0; border-top: 1px solid var(--border); }
 .incident-recent li:first-child { border-top: 0; padding-top: 0; }
+.incident-recent li:last-child { padding-bottom: 0; }
 .incident-recent a { display: block; overflow-wrap: anywhere; }
 .incident-recent .small { margin-top: 3px; }
-.incident-code { margin-top: 18px; }
-.incident-code .tabs { max-width: 100%; flex-wrap: wrap; }
-.incident-code-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+
+/* the code viewer: tabs, then the function select with its buttons (one row, one height), then the code */
+.incident-code { margin-top: 18px; container: incident-code / inline-size; }
+.incident-code-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 10px; }
 .incident-code-toolbar label { min-width: 200px; flex: 1 1 300px; }
+/* too narrow for the select and both buttons: the select takes the row, Copy code and Download share the next one */
+@container incident-code (max-width: 496px) { .incident-code-toolbar label { flex-basis: 100%; } }
 .incident-code-toolbar .field { margin-bottom: 0; }
+.incident-code-toolbar .ghost { min-height: var(--control-h); }
 .incident-code-toolbar select { font-family: var(--mono); font-size: 12px; }
-.incident-code-window { margin: 0; padding: 14px 16px; max-height: 680px; overflow: auto; white-space: pre; tab-size: 4; font: 12px/1.65 var(--mono); background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; }
+.incident-code [role='tabpanel'] > .hint { margin: 0 0 10px; }
+/* never taller than the screen, so the page can still be scrolled past it */
+.incident-code-window { margin: 0; padding: 14px 16px; max-height: min(680px, 75vh); overflow: auto; white-space: pre; tab-size: 4; font: 12px/1.65 var(--mono); background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; }
 .incident-code-window:focus-visible { outline-offset: 3px; }
 .incident-code-line { display: block; min-height: 1.65em; }
 .incident-line-number { display: inline-block; width: 5.2em; padding-right: 1.2em; text-align: right; color: var(--faint); user-select: none; }
-.incident-code-window .bc-k { color: var(--accent-text); }
-.incident-code-window .bc-n, .incident-code-window .bc-t { color: var(--link); }
-.incident-code-window .bc-c { color: var(--faint); }
+/* tokens in the colours of the drawer's code viewer (bytecode/decompiled.css), so code reads the same everywhere */
+.incident-code-window .bc-k { color: var(--link); font-weight: 600; }
+.incident-code-window .bc-n, .incident-code-window .bc-l { color: var(--accent-text); }
+.incident-code-window .bc-l { font-weight: 650; }
+.incident-code-window .bc-t { color: var(--warn); }
+.incident-code-window .bc-c, .incident-code-window .bc-pc { color: var(--faint); }
 .incident-code-window .bc-s { color: var(--ok); }
 .incident-raw { overflow-wrap: anywhere; white-space: pre-wrap; word-break: break-all; }
 .incident-raw .incident-line-number { display: none; }
 .incident-hash { word-break: break-all; }
-.incident-empty { padding: 20px 0; color: var(--muted); }
-@media (max-width: 1000px) {
-  .incident-layout { grid-template-columns: minmax(0, 1fr); }
-  .incident-form-grid { grid-template-columns: 150px minmax(0, 1fr); }
-  .incident-form-grid .incident-block-field { grid-column: 1 / -1; }
-}
+/* no matches (yet): an empty state, not loose text */
+.incident-empty { margin: 12px 0 0; padding: 22px 16px; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--panel-2); color: var(--muted); text-align: center; font-size: 13.5px; }
+.incident-panel p.incident-empty { margin-top: 12px; }
+.incident-match p.notice { margin-top: 10px; }
+/* a review that could not be loaded: the reason, then Retry under it */
+[data-review-summary] > .err-text { margin: 0 0 10px; }
+/* a review that has not loaded (yet, or at all) shows no headings over empty sections */
+h3.incident-open:has(+ .tablewrap:empty), h3.incident-open:has(+ .hint + :empty), h3.incident-open + .hint:has(+ :empty) { display: none; }
+
 @media (max-width: 640px) {
-  .incident-header { flex-direction: column; gap: 4px; }
-  .incident-panel { padding: 15px; }
-  .incident-form-grid, .incident-review-form, .incident-exposure { grid-template-columns: minmax(0, 1fr); }
-  .incident-form-grid { gap: 0; }
+  .incident-header { flex-direction: column; }
+  .incident-header .badge { margin-top: 0; }
+  .incident-review-form, .incident-exposure { grid-template-columns: minmax(0, 1fr); }
   .incident-match-head .badge:last-child { margin-left: 0; }
   .incident-meta { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .incident-meta dd { margin-bottom: 7px; }
-  .incident-code-window { padding: 10px 8px; max-height: 500px; }
+  .incident-code-window { padding: 10px 8px; max-height: min(500px, 70vh); }
   .incident-line-number { width: 3.8em; padding-right: 0.8em; }
-  .incident-review-form .field { margin-bottom: 0; }
+  /* 16 px in the fields whose desktop size is set above (style.css gives the others 16 px), so iOS does not zoom in on
+     focus. The function select reads in the sans face: in 16 px monospace a signature or the prompt was cut off. */
+  .incident-code-toolbar select, .incident-inventory-import textarea { font-size: 16px; }
+  .incident-code-toolbar select { font-family: var(--sans); }
+  /* the stacked note field shows two lines of its placeholder without a scrollbar, the evidence field four (its
+     placeholder takes four lines at 320 to 340 px) */
+  .incident-review-form textarea { min-height: calc(3em + 14px); }
+  .incident-evidence { min-height: calc(6em + 14px); }
+  /* touch-sized buttons (style.css), also where a row above sets them to the fields' 36 px; the function select is as
+     tall as the Copy code and Download buttons beside it */
+  .incident-review-form .ghost, .incident-code-toolbar .ghost, .incident-code-toolbar select { min-height: 40px; }
+  /* the address forms in one column: a whole address in 16 px takes 383 px, so beside the chain select it was cut off
+     (measured at 540 to 620 px); the chain select as tall as the fields under it (a 16 px text field is 38 px, a select
+     36) */
+  .incident-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .incident-form-grid :is(select, input) { min-height: 40px; }
 }

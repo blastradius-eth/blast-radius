@@ -3,30 +3,214 @@
 
 [data-view='watch'] .watch-card,
 [data-view='watch-alerts'] .watch-filters { margin-top: 18px; }
-.watch-card { padding: 16px 18px 18px; }
-.watch-card .hint { margin: 0 0 10px; }
+/* A size container: the tables inside stack by the card's own width (the sidebar comes and goes at 1100 px, so the
+   viewport's width says little about the room a table has). */
+.watch-card { padding: clamp(14px, 1.6vw, 20px); container: watch / inline-size; }
+.watch-card .hint { margin: 0 0 12px; }
+.watch-card .cardhead { flex-wrap: wrap; row-gap: 4px; }
 .watch-card .cardhead .muted.small { margin-right: auto; }
 .watch-card .cardhead .ghost { margin-left: 0; }
 
 /* tables */
 .watch-table td { vertical-align: top; }
+.watch-table th { white-space: nowrap; }
 .watch-namecell { min-width: 240px; }
 /* names are user input: a long unbroken one wraps instead of widening the table */
 .watch-table td b { overflow-wrap: anywhere; }
 .watch-sum { margin-top: 2px; overflow-wrap: anywhere; }
 .watch-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 4px; }
+/* the facts are separated by a dot that ends the fact before it, so a wrapped line never starts with a stray dot */
+.watch-meta .wm-fact:has(~ .wm-fact)::after { content: '\00a0·'; content: '\00a0·' / ''; }
 .watch-errline { max-width: 320px; overflow-wrap: anywhere; margin-top: 3px; }
 .watch-actions { margin-top: 0; flex-wrap: nowrap; }
+/* As a table: the last run's error gets a column wide enough to read; the short columns keep their words together.
+   Range syntax, so this query and the stacked one below meet exactly (a card 1060.5 px wide, common with browser zoom,
+   is one or the other, never neither). */
+@container watch (width > 1060px) {
+  #watch-lists tr[data-list] > td:nth-child(2) { min-width: 180px; }
+  #watch-lists tr[data-list] > td:nth-child(n + 3):nth-child(-n + 5) { white-space: nowrap; }
+}
 .watch-runsrow > td { background: var(--panel-2); padding: 10px 12px 14px; }
 .watch-runs { overflow-x: auto; }
 .watch-runtable { font-size: 12.5px; }
 .watch-runtable td { vertical-align: top; }
-.watch-runtable td.num, .watch-runtable th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .watch-runtable a + a { margin-left: 8px; }
 .watch-held { max-width: 420px; overflow-wrap: anywhere; }
-.watch-empty { padding: 26px 16px; }
+.watch-empty { padding: 32px 16px; }
 .watch-empty p { margin: 4px 0; }
+.watch-empty p:first-child { color: var(--text); font-weight: 600; }
 .watch-excerpt { display: inline-block; max-width: 320px; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 11.5px; color: var(--muted); }
+
+/* ------------------------------------------------------------------ stacked rows
+   A row that does not fit as a table row becomes a small grid, the column names shown as labels above the values; the
+   header row stays for screen readers. Webhooks (five actions, long URLs) and discovery (a form per chain) always
+   stack; watchlists stack when the card is narrower than their table. */
+:is(#watch-hooks, #watch-disc) .watch-table,
+:is(#watch-hooks, #watch-disc) .watch-table > tbody { display: block; }
+:is(#watch-hooks, #watch-disc) .watch-table > thead {
+  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+:is(#watch-hooks, #watch-disc) .watch-table > tbody > tr:not(.watch-runsrow) { display: grid; gap: 12px 16px; padding: 14px 0; }
+:is(#watch-hooks, #watch-disc) .watch-table > tbody > tr:first-child { padding-top: 4px; }
+:is(#watch-hooks, #watch-disc) .watch-table > tbody > tr + tr:not(.watch-runsrow) { border-top: 1px solid var(--border); }
+/* :where() keeps this reset below the per-cell rules that follow */
+:where(#watch-hooks, #watch-disc) .watch-table > tbody > tr:not(.watch-runsrow) > td { display: block; min-width: 0; padding: 0; border: 0; }
+:is(#watch-hooks, #watch-disc) .watch-table > tbody > tr.watch-runsrow { display: block; }
+:is(#watch-hooks, #watch-disc) .watch-table > tbody > tr.watch-runsrow > td { display: block; padding: 12px 14px; border: 0; border-radius: 8px; margin: 0 0 14px; }
+/* the stacked cells sit at the wrapper's edges: room inside it for a control's focus ring */
+:is(#watch-hooks, #watch-disc, #watch-lists) .tablewrap { margin: -4px; padding: 4px; max-width: calc(100% + 8px); }
+/* The labels (only cells given a content below show one): like the table's header cells. Each has empty alternative
+   text ('…' / ''): the header row is still there for screen readers, so the label is not read a second time with the
+   value (the first declaration is for browsers without alternative text). */
+.watch-table > tbody > tr > td::before,
+.watch-runs .watch-runtable td::before { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 620; color: var(--muted); }
+.watch-runs .watch-runtable td::before { margin-bottom: 2px; font-size: 11.5px; }
+
+/* Webhooks: name and URL, then status, last delivery and watchlists, then the five actions on a line of their own (in
+   the order they are read and tabbed through). A card wider than the watchlists' table has room for the actions
+   beside the name. */
+#watch-hooks tr[data-hook] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas: 'name name name' 'status last lists' 'acts acts acts';
+}
+#watch-hooks tr[data-hook] > td:nth-child(1) { grid-area: name; }
+#watch-hooks tr[data-hook] > td:nth-child(2) { grid-area: status; }
+#watch-hooks tr[data-hook] > td:nth-child(3) { grid-area: last; }
+#watch-hooks tr[data-hook] > td:nth-child(4) { grid-area: lists; overflow-wrap: anywhere; }
+#watch-hooks tr[data-hook] > td:nth-child(5) { grid-area: acts; }
+@container watch (width > 1060px) {
+  /* the actions' column is as wide as the five buttons on one line ('auto'); the watchlist names under them wrap in
+     it and never widen it (inline-size containment: their one-line width does not count) */
+  #watch-hooks tr[data-hook] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; grid-template-areas: 'name name acts' 'status last lists'; }
+  #watch-hooks tr[data-hook] > td:nth-child(4) { contain: inline-size; }
+  #watch-hooks tr[data-hook] > td:nth-child(5) { justify-self: end; }
+}
+#watch-hooks tr[data-hook] > td:nth-child(2)::before { content: 'Status'; content: 'Status' / ''; }
+#watch-hooks tr[data-hook] > td:nth-child(3)::before { content: 'Last delivery'; content: 'Last delivery' / ''; }
+#watch-hooks tr[data-hook] > td:nth-child(4)::before { content: 'Watchlists'; content: 'Watchlists' / ''; }
+/* a URL is up to 2,000 characters without a space: it wraps anywhere rather than widen the card */
+#watch-hooks tr[data-hook] > td:first-child .mono { margin-top: 2px; overflow-wrap: anywhere; }
+#watch-hooks tr[data-hook] .watch-actions { flex-wrap: wrap; }
+
+/* discovery: the chain and its buttons, the settings as a row of fields, then the last run */
+#watch-disc tr[data-disc] {
+  grid-template-columns: auto auto repeat(5, minmax(0, 1fr));
+  grid-template-areas:
+    'chain chain chain chain chain acts acts'
+    'on langs every pages facts fetch calls'
+    'last last last last last last last';
+}
+#watch-disc tr[data-disc] > td:nth-child(1) { grid-area: chain; align-self: center; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+#watch-disc tr[data-disc] > td:nth-child(2) { grid-area: on; }
+#watch-disc tr[data-disc] > td:nth-child(3) { grid-area: langs; }
+#watch-disc tr[data-disc] > td:nth-child(4) { grid-area: every; }
+#watch-disc tr[data-disc] > td:nth-child(5) { grid-area: pages; }
+#watch-disc tr[data-disc] > td:nth-child(6) { grid-area: facts; }
+#watch-disc tr[data-disc] > td:nth-child(7) { grid-area: fetch; }
+#watch-disc tr[data-disc] > td:nth-child(8) { grid-area: calls; }
+#watch-disc tr[data-disc] > td:nth-child(9) { grid-area: last; }
+#watch-disc tr[data-disc] > td:nth-child(10) { grid-area: acts; justify-self: end; align-self: center; }
+/* each field: its label at the top, its box at the bottom, so labels and boxes line up even where a label wraps; the
+   check boxes sit at the middle of the 32 px fields */
+#watch-disc tr[data-disc] > td:nth-child(n + 2):nth-child(-n + 8) { align-self: stretch; }
+#watch-disc tr[data-disc] > td:nth-child(2),
+#watch-disc tr[data-disc] > td:nth-child(n + 4):nth-child(-n + 8) { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; }
+#watch-disc tr[data-disc] input[type='checkbox'] { margin-left: 0; }
+#watch-disc tr[data-disc] > td:nth-child(2) > input { margin-bottom: 9px; }
+#watch-disc tr[data-disc] > td:nth-child(2)::before { content: 'On'; content: 'On' / ''; }
+#watch-disc tr[data-disc] > td:nth-child(3)::before { content: 'Languages'; content: 'Languages' / ''; grid-column: 1 / -1; flex-basis: 100%; }
+#watch-disc tr[data-disc] > td:nth-child(4)::before { content: 'Every (min)'; content: 'Every (min)' / ''; }
+#watch-disc tr[data-disc] > td:nth-child(5)::before { content: 'Pages'; content: 'Pages' / ''; }
+#watch-disc tr[data-disc] > td:nth-child(6)::before { content: 'Factories'; content: 'Factories' / ''; }
+#watch-disc tr[data-disc] > td:nth-child(7)::before { content: 'Fetch'; content: 'Fetch' / ''; }
+#watch-disc tr[data-disc] > td:nth-child(8)::before { content: 'Etherscan calls (max)'; content: 'Etherscan calls (max)' / ''; }
+#watch-disc tr[data-disc] > td:nth-child(9)::before { content: 'Last run'; content: 'Last run' / ''; }
+/* a grid, not a wrapping row: a wrapping row asks for its one-line width and would widen its column */
+#watch-disc .watch-langs { display: grid; grid-template-columns: repeat(2, max-content); align-content: space-between; column-gap: 14px; padding-bottom: 6px; }
+#watch-disc .watch-langs label.check { margin-right: 0; font-size: 13px; }
+#watch-disc .watch-num { width: 100%; max-width: 10rem; }
+@container watch (width > 640px) { #watch-disc .watch-num { max-width: none; } } /* the last field reaches the row's end */
+
+/* Watchlists stack when their table (about 1,030 px at its narrowest) does not fit: the name, then the table's columns
+   as labelled fields in the table's order (the last run, the widest, gets twice the room), then the actions. Visual
+   order is DOM order, so Tab goes down the block, never back up to a switch drawn above. */
+@container watch (width <= 1060px) {
+  #watch-lists .watch-table,
+  #watch-lists .watch-table > tbody { display: block; }
+  #watch-lists .watch-table > thead {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  #watch-lists .watch-table > tbody > tr:not(.watch-runsrow) { display: grid; gap: 12px 16px; padding: 14px 0; }
+  #watch-lists tr[data-list] {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+    grid-template-areas: 'name name name name' 'last next new sched' 'acts acts acts acts';
+  }
+  #watch-lists .watch-table > tbody > tr:first-child { padding-top: 4px; }
+  #watch-lists .watch-table > tbody > tr + tr:not(.watch-runsrow) { border-top: 1px solid var(--border); }
+  :where(#watch-lists) .watch-table > tbody > tr:not(.watch-runsrow) > td { display: block; min-width: 0; padding: 0; border: 0; }
+  #watch-lists .watch-table > tbody > tr.watch-runsrow { display: block; }
+  #watch-lists .watch-table > tbody > tr.watch-runsrow > td { display: block; padding: 12px 14px; border: 0; border-radius: 8px; margin: 0 0 14px; }
+  #watch-lists tr[data-list] > td:nth-child(1) { grid-area: name; }
+  #watch-lists tr[data-list] > td:nth-child(2) { grid-area: last; }
+  #watch-lists tr[data-list] > td:nth-child(3) { grid-area: next; }
+  #watch-lists tr[data-list] > td:nth-child(4) { grid-area: new; }
+  #watch-lists tr[data-list] > td:nth-child(5) { grid-area: sched; }
+  #watch-lists tr[data-list] > td:nth-child(6) { grid-area: acts; }
+  #watch-lists tr[data-list] > td:nth-child(2)::before { content: 'Last run'; content: 'Last run' / ''; }
+  #watch-lists tr[data-list] > td:nth-child(3)::before { content: 'Next run'; content: 'Next run' / ''; }
+  #watch-lists tr[data-list] > td:nth-child(4)::before { content: 'New since'; content: 'New since' / ''; }
+  #watch-lists tr[data-list] > td:nth-child(5)::before { content: 'Schedule'; content: 'Schedule' / ''; }
+  .watch-errline { max-width: none; }
+  #watch-lists .watch-actions { flex-wrap: wrap; }
+}
+
+/* the run history and the deliveries stack too, in a narrow card */
+@container watch (width <= 760px) {
+  .watch-runs .watch-runtable,
+  .watch-runs .watch-runtable > tbody { display: block; }
+  .watch-runs .watch-runtable > thead {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .watch-runs .watch-runtable > tbody > tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding: 10px 0; }
+  .watch-runs .watch-runtable > tbody > tr:first-child { padding-top: 0; }
+  .watch-runs .watch-runtable > tbody > tr:last-child { padding-bottom: 0; }
+  .watch-runs .watch-runtable > tbody > tr + tr { border-top: 1px solid var(--border); }
+  .watch-runs .watch-runtable > tbody > tr > td { display: block; min-width: 0; padding: 0; border: 0; text-align: left; }
+  .watch-runs .watch-runtable > tbody > tr > td:nth-child(n + 5) { grid-column: 1 / -1; }
+  [data-runs] .watch-runtable td:nth-child(3)::before { content: 'Deployments'; content: 'Deployments' / ''; }
+  [data-runs] .watch-runtable td:nth-child(4)::before { content: 'At risk'; content: 'At risk' / ''; }
+  [data-runs] .watch-runtable td:nth-child(5)::before { content: 'Changes'; content: 'Changes' / ''; }
+  [data-runs] .watch-runtable td:nth-child(6)::before { content: 'Commitment'; content: 'Commitment' / ''; }
+  [data-log] .watch-runtable td:nth-child(3)::before { content: 'Status'; content: 'Status' / ''; }
+  [data-log] .watch-runtable td:nth-child(4)::before { content: 'Time'; content: 'Time' / ''; }
+  [data-log] .watch-runtable td:nth-child(5)::before { content: 'Answer'; content: 'Answer' / ''; }
+  .watch-held, .watch-excerpt { max-width: 100%; }
+}
+
+/* phone-sized cards: two columns at most, actions in equal halves at a touch-friendly height (an odd last one takes
+   the whole line rather than half of it alone) */
+@container watch (width <= 640px) {
+  .watch-card .cardhead .muted.small { order: 1; flex-basis: 100%; margin-right: 0; }
+  .watch-card .cardhead .ghost { margin-left: auto; }
+  #watch-lists tr[data-list] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: 'name name' 'last last' 'next new' 'sched sched' 'acts acts';
+  }
+  #watch-hooks tr[data-hook] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: 'name name' 'status last' 'lists lists' 'acts acts';
+  }
+  #watch-disc tr[data-disc] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: 'chain chain' 'on langs' 'every pages' 'facts fetch' 'calls .' 'last last' 'acts acts';
+  }
+  #watch-disc tr[data-disc] > td:nth-child(10) { justify-self: stretch; }
+  #watch-disc .watch-langs { display: flex; flex-wrap: wrap; align-content: space-between; white-space: normal; }
+  .watch-card .watch-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .watch-card .watch-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  /* inside a table cell, so the app's 40 px phone buttons (not in cells) do not reach them */
+  .watch-card .watch-actions > .ghost { justify-content: center; min-height: 40px; }
+}
 
 /* the on/off switch: a real button with role=switch */
 .watch-switch {
@@ -48,57 +232,98 @@
 @media (prefers-reduced-motion: reduce) { .watch-knob, .watch-knob::after { transition: none; } }
 
 /* webhooks */
-.watch-hookform { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; background: var(--panel-2); }
+.watch-hookform { border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin: 0 0 14px; background: var(--panel-2); }
 .watch-hookform .row-actions { margin-top: 8px; }
 .watch-hookform .row2 { grid-template-columns: minmax(0, 1fr) 220px; }
 .watch-hookpick { border: 0; padding: 0; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
 .watch-hookpick legend { font-weight: 600; font-size: 13px; padding: 0; margin-bottom: 6px; }
-.watch-hookpick label.check { font-size: 13px; }
+/* a long watchlist name wraps; its box stays by the first line (3 px: the middle of a 13 px line) */
+.watch-hookpick label.check { font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.watch-hookpick label.check > input { margin-top: 3px; }
 .watch-formerr:empty { display: none; }
 .watch-formerr .err { margin: 6px 0 0; }
 .watch-secretbox { margin: 0 0 14px; }
 .watch-secretbox p { margin: 4px 0; }
 .watch-secret { font-size: 12.5px; overflow-wrap: anywhere; user-select: all; background: var(--code-bg); padding: 2px 6px; border-radius: 5px; }
 
-/* discovery */
-.watch-disctable td { vertical-align: middle; }
-.watch-disctable th, .watch-disctable td { padding-left: 6px; padding-right: 6px; }
-.watch-num { width: 64px; padding: 4px 6px; font: inherit; font-size: 12.5px; color: var(--text); background: var(--panel); border: 1px solid var(--border-strong); border-radius: 6px; }
-.watch-num:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+/* discovery: the number fields are compact (32 px) versions of the app's fields */
+.watch-num {
+  width: 76px; min-height: 32px; padding: 4px 8px; font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text);
+  background: var(--field-bg); border: 1px solid var(--field-border); border-radius: 8px;
+}
 .watch-langs { white-space: nowrap; }
 .watch-langs label.check { font-size: 12.5px; margin-right: 8px; }
 
 /* the dialogs */
 .watch-dialog {
-  width: min(600px, 94vw); padding: 18px 20px; border: 1px solid var(--border-strong); border-radius: var(--radius);
-  background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+  width: min(600px, 94vw); padding: 20px; border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow-lg);
 }
-.watch-dialog::backdrop { background: rgb(10 12 18 / 45%); }
-.watch-dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.watch-dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .watch-dhead h2, .watch-confirm h2 { font-size: 17px; }
-.watch-dhead .icon-btn { padding: 2px 8px; }
-.watch-dialog .hint { margin: 0 0 12px; }
+/* the close button: a 32 px square, the size of the other small buttons */
+.watch-dhead .icon-btn { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; font-size: 14px; }
+.watch-dialog .hint { margin: 0 0 14px; }
 .watch-qsum { margin: 0 0 12px; padding: 6px 8px; background: var(--code-bg); border-radius: 6px; overflow-wrap: anywhere; }
+/* the query is as tall as its JSON, from 5 lines to half the screen (where the browser sizes fields to their content) */
+.watch-dialog textarea { min-height: calc(5lh + 14px); max-height: 50vh; field-sizing: content; }
 .watch-dialog .row2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; }
 .watch-enabled { margin-bottom: 22px; }
-.watch-dialog .row-actions { margin-top: 14px; }
+.watch-dialog .row-actions { margin-top: 16px; }
+/* a ghost button beside the 36 px primary one is as tall */
+.watch-dialog .row-actions .ghost,
+.watch-hookform .row-actions .ghost { min-height: var(--control-h); }
 .watch-confirm { width: min(440px, 94vw); }
 .watch-confirm p { margin: 10px 0; color: var(--muted); }
-@media (max-width: 640px) { .watch-dialog .row2, .watch-hookform .row2 { grid-template-columns: 1fr; } }
+/* the webhooks to pick: one per line, the URL under the name and free to wrap (a long one never widens the dialog);
+   the name starts where the other check boxes' text does (13 px box + the 6 px gap of label.check) */
+.watch-dialog .watch-hookpick { flex-direction: column; flex-wrap: nowrap; gap: 8px; }
+.watch-dialog .watch-hookpick label.check { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding-left: 19px; }
+.watch-dialog .watch-hookpick label.check > input { position: absolute; left: 0; top: 3px; margin: 0; }
+/* "Run it now … (also when …)": the note runs on after the text and wraps with it, instead of standing beside it as a
+   second column on a phone */
+.watch-dialog form > label.check { display: inline-block; position: relative; padding-left: 19px; }
+.watch-dialog form > label.check > input { position: absolute; left: 0; top: 0; }
+.watch-dialog .watch-hookpick label.check > .badge { order: 1; }
+.watch-dialog .watch-hookpick label.check > .mono { order: 2; flex-basis: 100%; min-width: 0; }
+@media (max-width: 640px) {
+  .watch-dialog { padding: 16px; }
+  .watch-dialog .row2, .watch-hookform .row2 { grid-template-columns: 1fr; }
+  .watch-enabled { margin-bottom: 12px; }
+  /* The two buttons in equal halves (a grid: flex halves are only equal when the buttons' paddings are), or one under
+     the other where a half is too narrow for "Add webhook"; a label that still wraps keeps the pair the same height. */
+  .watch-dialog .row-actions,
+  .watch-hookform .row-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); }
+  .watch-dialog .row-actions > button,
+  .watch-hookform .row-actions > button { justify-content: center; padding-inline: 12px; text-align: center; white-space: normal; }
+  /* as tall as the 40 px phone primary beside it (the 36 px rule above is more specific than the app's phone rule) */
+  .watch-dialog .row-actions .ghost,
+  .watch-hookform .row-actions .ghost { min-height: 40px; }
+  /* the field height of the rest of the app (its 16 px phone text comes from style.css) */
+  .watch-num { min-height: var(--control-h); }
+}
 
 /* the alert inbox */
-.watch-filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
-/* a select sizes to its longest option (a watchlist name can be 120 characters): never wider than the row */
+.watch-filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; container: wa-filters / inline-size; }
+/* A select sizes to its longest option (a watchlist option is up to 40 characters); it is capped in rem, not with a
+   percentage (a percentage cap does not count when the label is sized, so the label kept the option's full width
+   as empty room), which also bounds the row: about 905 px at the most, filters and both buttons. */
 .watch-filters label.mini { max-width: 100%; min-width: 0; }
-.watch-filters label.mini select { max-width: min(100%, 22rem); min-width: 0; text-overflow: ellipsis; }
+.watch-filters label.mini select { max-width: 16rem; min-width: 0; text-overflow: ellipsis; }
 .watch-runnote { margin: 0 0 12px; }
 .watch-filters .spacer { flex: 1; }
+/* A row too narrow for that: the spacer becomes a line break, so the two buttons move to the next line together (at
+   the right, where they were), never one of them alone. */
+@container wa-filters (width < 60rem) {
+  .watch-filters > .spacer { flex-basis: 100%; height: 0; }
+  .watch-filters > .spacer + .ghost { margin-left: auto; }
+}
 .watch-alerts { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
 .watch-alert {
-  display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--panel);
+  display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); box-shadow: var(--shadow);
 }
-.watch-alert.unread { border-color: var(--border-strong); box-shadow: inset 3px 0 0 var(--accent); }
+.watch-alert.unread { border-color: var(--border-strong); box-shadow: inset 3px 0 0 var(--accent), var(--shadow); }
 .watch-alert.unread .watch-alerttext { font-weight: 600; }
 .watch-pick { margin-top: 4px; }
 .watch-alertbody { flex: 1; min-width: 0; }
@@ -114,4 +339,18 @@
 .watch-items { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 .watch-items li { margin: 2px 0; overflow-wrap: anywhere; }
 .watch-more summary { cursor: pointer; font-size: 12.5px; color: var(--link); margin-top: 4px; }
+/* no alerts: a card, not loose text on the page */
+#wa-list > .watch-empty { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
 #wa-pager { margin-top: 14px; }
+/* phones: one filter per line with its label in a fixed column, the two buttons in equal halves (the fields' 16 px
+   text and height, and the buttons' 40 px, come from style.css) */
+@media (max-width: 640px) {
+  .watch-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .watch-filters > label { grid-column: 1 / -1; }
+  .watch-filters > label.mini { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); }
+  .watch-filters label.mini select { width: 100%; max-width: none; }
+  .watch-filters .spacer { display: none; }
+  .watch-filters > .ghost { justify-content: center; white-space: normal; text-align: center; align-self: stretch; } /* equal halves, also when one label wraps */
+  .watch-filters > .spacer + .ghost { margin-left: 0; }
+  .watch-alert { gap: 10px; padding: 12px; }
+}

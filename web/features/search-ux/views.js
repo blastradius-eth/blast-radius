@@ -14,7 +14,9 @@ import {
   copyAndToast,
   dateTime,
   html,
+  idBreaks,
   matchBadge,
+  nameBreaks,
   navigate,
   num,
   plural,
@@ -52,6 +54,9 @@ const blocksOf = (run) =>
     return html`<span class="sux-chainblock">${chainBadge(c)} ${b === null || b === undefined ? html`<span class="faint">not valued</span>` : num(b)}</span>`;
   });
 const runTitle = (run) => run.label || run.summary || run.id;
+/** A server summary drawn so it wraps between its parts: each " · " stays with the part before it (a line never starts
+ *  with a dot), and a long name breaks at its camelCase joints, "|" and "/" (idBreaks). Text and labels stay plain. */
+const summaryHtml = (t) => idBreaks(String(t ?? '').replaceAll(' · ', '\u00a0· '));
 
 /* ------------------------------------------------------------------ run a search now */
 
@@ -358,11 +363,11 @@ function savedRow(s) {
       >
     </td>
     <td class="sux-namecell">
-      <span class="name">${s.name}</span>
+      <span class="name">${nameBreaks(s.name)}</span>
       ${s.notes ? html`<div class="sux-notes">${s.notes}</div>` : ''}
       <div class="faint small">saved ${relTime(s.createdAt)}${s.updatedAt !== s.createdAt ? html` · edited ${relTime(s.updatedAt)}` : ''}</div>
     </td>
-    <td class="sux-sumcell"><span class="mono small">${s.summary}</span></td>
+    <td class="sux-sumcell"><span class="mono small">${summaryHtml(s.summary)}</span></td>
     <td class="sux-lastcell">
       ${lr
         ? html`<span title="${dateTime(lr.createdAt)}">${relTime(lr.createdAt)}</span> · <b>${usd(lr.totalUsd)}</b>
@@ -551,7 +556,7 @@ function runRow(r) {
     <td class="sel"><input type="checkbox" data-pick="${r.id}" aria-label="${`Pick the run ${r.id} (${runTitle(r)}) to compare`}" /></td>
     <td><span title="${dateTime(r.createdAt)}">${relTime(r.createdAt)}</span><div class="mono faint small">${r.id}</div></td>
     <td class="sux-sumcell">
-      ${r.label ? html`<span class="name">${r.label}</span>` : ''}<span class="mono small ${r.label ? 'faint' : ''}">${r.summary}</span>
+      ${r.label ? html`<span class="name">${r.label}</span>` : ''}<span class="mono small ${r.label ? 'faint' : ''}">${summaryHtml(r.summary)}</span>
       ${r.partial ? html`<span class="badge warn" title="This list may be missing matches: a condition or scan could not check every candidate">partial</span>` : ''}
     </td>
     <td>${blocksOf(r)}</td>
@@ -727,11 +732,11 @@ function sideCard(title, run, coverage) {
   return html`<div class="card sux-side">
     <div class="sux-sidehead"><b>${title}</b><span class="faint" title="${dateTime(run.createdAt)}">${relTime(run.createdAt)}</span></div>
     <div class="name">
-      ${runTitle(run)}${run.partial ? html` <span class="badge warn" title="This list may be missing matches">partial</span>` : ''}${coverage?.incomplete
+      ${summaryHtml(runTitle(run))}${run.partial ? html` <span class="badge warn" title="This list may be missing matches">partial</span>` : ''}${coverage?.incomplete
         ? html` <span class="badge warn" title="${coverage.notes?.[0] ?? 'Some values were left out of this run: running the search again looks them up'}">not fully valued</span>`
         : ''}
     </div>
-    ${run.label ? html`<div class="mono small faint">${run.summary}</div>` : ''}
+    ${run.label ? html`<div class="mono small faint">${summaryHtml(run.summary)}</div>` : ''}
     <div class="small">${blocksOf(run)}</div>
     <div class="small muted">
       ${plural(run.counts?.returned ?? 0, 'row')} listed of ${num(run.counts?.deployments)} deployments · ${usd(run.totalUsd)} at risk${run.truncated ? html` · <span class="warn-text">list cut at its row limit</span>` : ''}
@@ -840,7 +845,7 @@ export async function renderHelp(el) {
   const fieldRow = (f) => html`<tr data-sux-row tabindex="0" data-sux-label="${`${f.key}: ${f.explain}`}">
     <td><code>${f.key}</code>${f.suggest ? html` <span class="badge info" title="The search form suggests values from the index">suggests</span>` : ''}</td>
     <td><b>${f.label}</b><div class="faint small">${f.type}</div></td>
-    <td>${f.explain}${f.examples?.length ? html`<div class="sux-ex">${f.examples.map((x) => html`<code>${JSON.stringify(x)}</code>`)}</div>` : ''}</td>
+    <td>${f.explain}${f.examples?.length ? html`<div class="sux-ex">${f.examples.map((x) => html`<code>${idBreaks(JSON.stringify(x))}</code>`)}</div>` : ''}</td>
     <td class="small mono">${f.cli ?? ''}${f.owner ? html`<div class="faint">${f.owner}</div>` : ''}</td>
   </tr>`;
   const fieldTable = (list) => html`<div class="tablewrap">
@@ -876,7 +881,7 @@ export async function renderHelp(el) {
         <dl class="kv">
           ${h.syntax.map(
             (s) => html`<dt>${s.topic}</dt>
-              <dd>${s.text}${s.examples?.length ? html`<div class="sux-ex">${s.examples.map((x) => html`<code>${x}</code>`)}</div>` : ''}</dd>`,
+              <dd>${s.text}${s.examples?.length ? html`<div class="sux-ex">${s.examples.map((x) => html`<code>${idBreaks(x)}</code>`)}</div>` : ''}</dd>`,
           )}
         </dl>
       </section>

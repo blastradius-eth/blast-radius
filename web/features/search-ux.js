@@ -13,8 +13,8 @@ import { openSaveDialog, renderCompare, renderHelp, renderRuns, renderSaved } fr
 
 addStylesheet(new URL('./search-ux.css', import.meta.url));
 
-registerView({ id: 'search-ux-saved', title: 'Saved searches', nav: 'Saved', order: 14, render: renderSaved });
-registerView({ id: 'search-ux-runs', title: 'Recent runs', nav: 'Runs', order: 15, render: renderRuns });
+registerView({ id: 'search-ux-saved', title: 'Saved searches', nav: 'Saved', order: 14, group: 'search', icon: 'bookmark', render: renderSaved });
+registerView({ id: 'search-ux-runs', title: 'Recent runs', nav: 'Runs', order: 15, group: 'search', icon: 'history', render: renderRuns });
 registerView({ id: 'search-ux-compare', title: 'Compare runs', nav: false, order: 16, render: renderCompare });
 registerView({ id: 'search-ux-help', title: 'Query help', nav: false, order: 17, render: renderHelp });
 
@@ -76,9 +76,8 @@ registerSearchField({
   keys: [],
   render: () =>
     html`<p class="hint sux-formlinks">
-      <a href="#/search-ux-help">Query help</a> · <a href="#/search-ux-saved">Saved searches</a> · <a href="#/search-ux-runs">Recent runs</a> ·
-      <button type="button" class="link" data-search-ux-keys>Keyboard shortcuts <kbd>?</kbd></button>
-      <span class="faint">· the inputs suggest values from the index as you type</span>
+      <a href="#/search-ux-help">Query help</a>&nbsp;· <a href="#/search-ux-saved">Saved searches</a>&nbsp;· <a href="#/search-ux-runs">Recent runs</a>&nbsp;·
+      <button type="button" class="link" data-search-ux-keys>Keyboard shortcuts <kbd>?</kbd></button>&nbsp;<span class="faint">· the inputs suggest values from the index as you type</span>
     </p>`,
   read: () => ({}),
   load: () => {},

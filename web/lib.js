@@ -95,16 +95,39 @@ export const short = (a) => {
   const s = String(a ?? '');
   return s.length > 12 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s;
 };
+/** Text with each short address in it (0x1234…abcd) kept whole: it never breaks after its "…" (.shortaddr, style.css).
+ *  For text inside a link, put class="shortaddr" on the link itself instead (an inline-block drops a link's underline). */
+export const keepShort = (t) =>
+  String(t ?? '').split(/(0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4})/).map((p, i) => (i % 2 ? html`<span class="shortaddr">${p}</span>` : p));
+/** s cut after each character that re (a /g regex: the character a break follows, then a lookahead) matches. No
+ *  lookbehind: Safari before 16.4 cannot parse one, and a regex it cannot parse stops every module that imports it. */
+export const splitAfter = (s, re) => {
+  const out = [];
+  let from = 0;
+  for (const m of s.matchAll(re)) {
+    out.push(s.slice(from, m.index + 1));
+    from = m.index + 1;
+  }
+  out.push(s.slice(from));
+  return out;
+};
+/** A long identifier with break points (<wbr>) at its camelCase and snake_case joints: it wraps between its words,
+ *  never mid-word ("ERC2771Context|Upgradeable", not "ERC2771ContextUpgradea|ble"). Copied text is unchanged. */
+export const nameBreaks = (name) =>
+  splitAfter(String(name), /[a-z0-9](?=[A-Z])|_(?=[A-Za-z0-9])/g).map((p, i) => (i ? html`<wbr>${p}` : p));
+/** The same for a search summary or an example query, which also breaks after "|", "/" and "," (not in a number list). */
+export const idBreaks = (t) =>
+  splitAfter(String(t ?? ''), /[|/](?=[^|])|,(?=[^\d\]])|[a-z0-9](?=[A-Z])|_(?=[A-Za-z0-9])/g).map((p, i) => (i ? html`<wbr>${p}` : p));
 /** "1 contract", "3 contracts" */
 export const plural = (n, one, many = `${one}s`) => `${num(n)} ${Number(n) === 1 ? one : many}`;
 
-/** A duration in seconds as "850 ms", "4.2 s", "3 min 12 s", "2 h 5 min". */
+/** A duration in seconds as "850 ms", "4.2 s", "3 min 12 s", "2 h 5 min" (a no-break space keeps a number with its unit). */
 export function duration(sec) {
   const s = Math.max(0, Number(sec) || 0);
-  if (s < 1) return `${Math.round(s * 1000)} ms`;
-  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
-  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+  if (s < 1) return `${Math.round(s * 1000)} ms`;
+  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
 
 /** Unix seconds as relative time: "just now", "3 min ago", "2 h ago", "5 days ago" (or "in 3 min"). */
@@ -113,7 +136,7 @@ export function relTime(unixSec) {
   if (!Number.isFinite(t) || t <= 0) return '—';
   const d = Date.now() / 1000 - t;
   const a = Math.abs(d);
-  const say = (n, u) => (d >= 0 ? `${n} ${u} ago` : `in ${n} ${u}`);
+  const say = (n, u) => (d >= 0 ? `${n} ${u} ago` : `in ${n} ${u}`); // "5 days" never splits
   if (a < 45) return d >= 0 ? 'just now' : 'in a moment';
   if (a < 3600) return say(Math.max(1, Math.round(a / 60)), 'min');
   if (a < 86400) return say(Math.round(a / 3600), 'h');
@@ -653,8 +676,54 @@ const checkId = (id, what) => {
 };
 
 /**
+ * The sections of the main nav, in the order the sidebar shows them. A view picks one with `group`; a view without
+ * one is listed under "More". The first section has no heading; 'help' sits at the foot of the sidebar.
+ */
+export const NAV_GROUPS = Object.freeze(
+  [
+    { id: 'search', label: '' },
+    { id: 'investigate', label: 'Investigate' },
+    { id: 'monitor', label: 'Monitor' },
+    { id: 'data', label: 'Data' },
+    { id: 'more', label: 'More' },
+    { id: 'help', label: '' },
+  ].map((g) => Object.freeze(g)),
+);
+const NAV_GROUP_IDS = new Set(NAV_GROUPS.map((g) => g.id));
+
+/*
+ * Line icons on a 24 px grid, drawn with the current text colour (style.css: svg.icon). A view names one with `icon`;
+ * modules can draw them with icon(name).
+ */
+const ICONS = Object.freeze({
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/>',
+  functions: '<path d="M8.5 4H7.5a2 2 0 0 0-2 2v3.5L3.5 12l2 2.5V18a2 2 0 0 0 2 2h1"/><path d="M15.5 4h1a2 2 0 0 1 2 2v3.5l2 2.5-2 2.5V18a2 2 0 0 1-2 2h-1"/>',
+  code: '<path d="m8.5 7.5-5 4.5 5 4.5"/><path d="m15.5 7.5 5 4.5-5 4.5"/><path d="m13.5 5-3 14"/>',
+  bookmark: '<path d="M6.5 4.5h11v15.5l-5.5-3.8-5.5 3.8z"/>',
+  history: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4.5v4h4"/><path d="M12 8v4.2l3 1.8"/>',
+  folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h3.8l2 2h7.2a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  contacts: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/>',
+  shield: '<path d="M12 3.5 19 6v5.5c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6z"/><path d="M12 8.5v4"/><path d="M12 15.8v.2"/>',
+  replay: '<circle cx="12" cy="12" r="8.5"/><path d="M10.2 8.8v6.4l5.2-3.2z"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  bell: '<path d="M6.5 16.5v-5a5.5 5.5 0 0 1 11 0v5l1.5 2h-14z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
+  droplet: '<path d="M12 3.5s6 6.4 6 10.6a6 6 0 0 1-12 0C6 9.9 12 3.5 12 3.5z"/>',
+  database: '<ellipse cx="12" cy="6" rx="7" ry="2.8"/><path d="M5 6v12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8V6"/><path d="M5 12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8"/>',
+  verified: '<circle cx="12" cy="12" r="8.5"/><path d="m8.3 12.3 2.5 2.5 5-5.1"/>',
+  terminal: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M12.5 15h4"/>',
+  help: '<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.6a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6"/><path d="M12 16.8v.2"/>',
+  signout: '<path d="M9.5 4.5h-3a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h3"/><path d="m15 8 4 4-4 4"/><path d="M19 12H9.5"/>',
+  dot: '<circle cx="12" cy="12" r="3"/>',
+});
+
+/** An icon from the shell's set (unknown names draw a dot). Decorative: screen readers skip it. */
+export const icon = (name) =>
+  raw(`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[Object.prototype.hasOwnProperty.call(ICONS, name) ? name : 'dot']}</svg>`);
+export const ICON_NAMES = Object.freeze(Object.keys(ICONS));
+
+/**
  * A page of the app at #/<id>[/<rest>][?query].
- *   { id, title, nav?: string | boolean, order?, render(el, { id, rest, query, hash }) }
+ *   { id, title, nav?: string | boolean, order?, group?: NAV_GROUPS id, icon?: ICON_NAMES name, render(el, { id, rest, query, hash }) }
  * render may return a cleanup function (or a promise of one) that runs when the user leaves the view.
  */
 export function registerView(v) {
@@ -662,7 +731,13 @@ export function registerView(v) {
   if (RESERVED_VIEWS.has(v.id)) fail(`view id "${v.id}" is reserved`);
   if (typeof v.title !== 'string' || !v.title) fail(`view ${v.id} needs a title`);
   if (!isFn(v.render)) fail(`view ${v.id} needs a render(el, params) function`);
-  return add('views', { id: v.id, title: v.title, nav: v.nav === undefined ? true : v.nav, order: order(v.order), render: v.render }, `view "${v.id}"`);
+  if (v.group !== undefined && !NAV_GROUP_IDS.has(v.group)) fail(`view ${v.id}: group must be one of ${[...NAV_GROUP_IDS].join(', ')}, got ${JSON.stringify(v.group)}`);
+  if (v.icon !== undefined && !ICON_NAMES.includes(v.icon)) fail(`view ${v.id}: icon must be one of ${ICON_NAMES.join(', ')}, got ${JSON.stringify(v.icon)}`);
+  return add(
+    'views',
+    { id: v.id, title: v.title, nav: v.nav === undefined ? true : v.nav, order: order(v.order), group: v.group ?? 'more', icon: v.icon ?? 'dot', render: v.render },
+    `view "${v.id}"`,
+  );
 }
 
 /**

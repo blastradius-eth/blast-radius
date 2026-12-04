@@ -9,17 +9,32 @@
 .bc-proxy { margin-top: 0; }
 .bc-thresh { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .bc-thresh select { width: auto; padding: 4px 8px; font-size: 12.5px; }
+/* 16 px on phones, so iOS does not zoom in when it takes focus (the 12.5 px above outranks style.css's) */
+@media (max-width: 640px) { .bc-thresh select { font-size: 16px; } }
 
 table.bc-sels td { padding: 5px 10px; }
+/* The selectors table and its "Show N more" table line up (automatic layout sized each by its own rows): the selector and
+   the count get what they need, the function signature the rest. */
+table.bc-sels { table-layout: fixed; }
+table.bc-sels th:first-child { width: 6.25rem; }
+table.bc-sels th.num { width: 4.5rem; }
+/* phones: the compact cell padding of style.css's phone tables, so the signature keeps more of the drawer's width */
+@media (max-width: 640px) {
+  table.bc-sels td { padding: 5px 6px; }
+  table.bc-sels th:first-child { width: 5.5rem; }
+  table.bc-sels th.num { width: 4rem; }
+}
 table.bc-sels .bc-sig { overflow-wrap: anywhere; }
 table.bc-sels td.num, table.bc-sels th.num { text-align: right; white-space: nowrap; }
 /* The look of the core's collapsible sections (style.css details.adv), under the feature's own class: the core finds its
    own sections by that class (it opens "Advanced: regular expressions" for a loaded regex), so a feature section
    carrying it would be opened, and the core's left hidden, instead. */
 details.bc-adv { margin: 4px 0 14px; }
-details.bc-adv summary { cursor: pointer; color: var(--muted); font-weight: 550; font-size: 13px; }
+details.bc-adv summary { cursor: pointer; color: var(--muted); font-weight: 580; font-size: 13px; }
+details.bc-adv summary:hover { color: var(--text); }
 details.bc-adv[open] summary { margin-bottom: 12px; }
-details.bc-more { margin-top: 6px; }
+/* the selectors table's "Show N more" section, close under the first table */
+details.bc-moresel { margin-top: 6px; }
 
 ol.bc-similar { list-style: none; margin: 0; padding: 0; }
 ol.bc-similar li {
@@ -38,27 +53,33 @@ ol.bc-similar li {
 .bc-who .cbadge { margin-left: 4px; }
 
 details.bc-search .bc-mode { display: inline-flex; gap: 8px; margin: -4px 0 12px; }
-details.bc-search .bc-row { margin-top: 4px; }
+details.bc-search .bc-row { margin-top: 4px; align-items: end; } /* a label that wraps (1100 px) keeps the fields level */
 details.bc-search .bc-chain select { max-width: 320px; }
 @media (max-width: 640px) {
   ol.bc-similar li { grid-template-columns: 40px 48px minmax(0, 1fr); gap: 8px; }
+  /* full width like the fields around it (the cap left a gap at the right edge) */
+  details.bc-search .bc-chain select { max-width: none; }
 }
 
-/* style.css styles text inputs only; give the similarity number input the same look */
-details.bc-search input[type='number'] {
-  width: 100%;
-  font: inherit;
-  color: var(--text);
-  background: var(--panel-2);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 8px 10px;
-}
+/* style.css gives the similarity number input the field look (height, background, border; 16 px on phones); it only needs
+   the full width. */
+details.bc-search input[type='number'] { width: 100%; }
 
-/* opcode flags in the search group: a wrapping row of checkboxes */
+/* opcode flags in the search group: even rows of checkboxes, so no flag is left alone on a line: two columns (four rows),
+   four (two rows) where the field is wide enough for four DELEGATECALLs, by the field's own width (beside the sidebar
+   or not) */
+.xfield[data-field='bytecode:conditions'] { container: bc-search / inline-size; }
+/* the field is a query container, so its disclosure's 14 px margin does not collapse with the next one's: 2 px here gives
+   the form's 14 px rhythm before "Advanced: regular expressions" */
+.xfield[data-field='bytecode:conditions'] > details { margin-bottom: 2px; }
 details.bc-search .bc-flags-field { border: 0; margin: 4px 0 0; padding: 0; min-width: 0; }
-details.bc-search .bc-flags-field > legend.lbl { padding: 0; margin-bottom: 6px; font-weight: 600; font-size: 13px; }
-details.bc-search .bc-flags-field > legend.lbl small { font-weight: 400; color: var(--faint); margin-left: 6px; }
-details.bc-search .bc-flag-list { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
+/* style.css's .field > .lbl look (its note beside it, or under it flush left); a legend only needs its padding gone */
+details.bc-search .bc-flags-field > legend.lbl { padding: 0; }
+details.bc-search .bc-flag-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin-bottom: 12px; }
+@container bc-search (min-width: 490px) {
+  details.bc-search .bc-flag-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 details.bc-search .bc-flag-list .check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-family: var(--mono); }
+/* each flag is one line: its box centred on it (style.css's 4 px top margin levels a box with a wrapped label's first line) */
+details.bc-search .bc-flag-list .check > input { margin: 0; }
 .bc-alone { margin-top: 8px; }

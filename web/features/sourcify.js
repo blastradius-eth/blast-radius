@@ -231,4 +231,4 @@ function renderDiscovery(el) {
   load();
 }
 
-registerView({ id: 'sourcify', title: 'Sourcify', nav: 'Sourcify', order: 66, render: renderDiscovery });
+registerView({ id: 'sourcify', title: 'Sourcify', nav: 'Sourcify', order: 66, group: 'data', icon: 'verified', render: renderDiscovery });

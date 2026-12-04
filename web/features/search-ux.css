@@ -1,11 +1,12 @@
 /* search-ux: autocomplete, shortcut overlay, saved searches, runs, compare and query help.
    Only the design tokens of web/style.css, so light and dark themes both work. Every class starts with sux-. */
 
-/* autocomplete listbox (positioned under the input through the CSSOM) */
+/* autocomplete listbox (positioned under the input through the CSSOM). Tall enough for all eight suggestions, most of
+   them two lines: at 320 px the list scrolled for its last one. */
 .sux-ac {
   position: absolute; z-index: 40; margin: 0; padding: 4px; list-style: none;
-  max-height: 320px; overflow-y: auto; max-width: min(560px, 92vw);
-  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 9px; box-shadow: var(--shadow);
+  max-height: min(28rem, 60vh); overflow-y: auto; max-width: min(560px, 92vw);
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 9px; box-shadow: var(--shadow-lg);
   font-size: 13px;
 }
 .sux-opt {
@@ -18,15 +19,17 @@
 .sux-n { color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .sux-d { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
 
-/* dialogs (shortcut list, save) */
+/* dialogs (shortcut list, save); on phones 12 px from the screen's edges, as the triage dialog (the browser's own
+   dialog:modal max-width would keep 17 px) */
 .sux-dialog {
-  width: min(560px, 94vw); padding: 18px 20px; border: 1px solid var(--border-strong); border-radius: var(--radius);
-  background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+  width: min(560px, calc(100vw - 24px)); max-width: calc(100vw - 24px); padding: 18px 20px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--panel); color: var(--text);
+  box-shadow: var(--shadow-lg);
 }
-.sux-dialog::backdrop { background: rgb(10 12 18 / 45%); }
+@media (max-width: 640px) { .sux-dialog { padding: 16px; } }
 .sux-dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .sux-dhead h2 { font-size: 17px; }
-.sux-dhead .icon-btn { padding: 2px 8px; }
+.sux-dhead .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; }
 .sux-keys td { vertical-align: top; }
 .sux-kcell { white-space: nowrap; width: 1%; }
 :where([data-view^='search-ux-'], .sux-dialog, .sux-formlinks) kbd {
@@ -35,6 +38,8 @@
   background: var(--panel-2); border: 1px solid var(--border-strong); box-shadow: inset 0 -1px 0 var(--border-strong);
 }
 .sux-saveform .row-actions { margin-top: 14px; }
+/* phones: Save and Cancel share the row (style.css makes them 40 px tall) */
+@media (max-width: 640px) { .sux-saveform .row-actions > button { flex: 1 1 0; justify-content: center; } }
 .sux-formerr:empty { display: none; }
 .sux-formlinks { margin: 2px 0 10px; }
 .sux-formlinks button.link { font-size: 13px; }
@@ -47,17 +52,89 @@ tr[data-sux-row].selected td { background: color-mix(in srgb, var(--link) 7%, va
 
 /* tables */
 .sux-tablecard { overflow: hidden; margin-bottom: 14px; }
+/* the empty state keeps the table's distance to the hint below */
+.sux-saved > .card { margin-bottom: 14px; }
 .sux-table td { vertical-align: top; }
+/* The headers stay on one line ("Value at risk"), so they set the columns' widths; the query summary takes the slack. */
+.sux-runs .sux-table th, .sux-saved .sux-table th { white-space: nowrap; }
 .sux-table .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0; }
-.sux-table td.sel { width: 34px; }
+/* one size for the text links among the buttons (some carried .small) */
+.sux-table .row-actions a.link { font-size: 13px; white-space: nowrap; }
+/* the check box column as in the results table */
+.sux-table td.sel { width: 34px; padding-right: 0; }
 /* The query summary gets a real column: with overflow-wrap: anywhere and no minimum, automatic table layout squeezed it
    to a few characters on phones (the table scrolls sideways inside .tablewrap anyway). */
 .sux-sumcell { min-width: 14rem; max-width: 460px; overflow-wrap: break-word; }
 .sux-sumcell .name { display: block; }
+/* A long token (ERC2771Context|ERC2771ContextUpgradeable) may break: as one word it set the column's minimum above
+   14rem and pushed the Runs table past the card at 1440 px. The column keeps its 14rem. */
+.sux-sumcell .mono { overflow-wrap: anywhere; }
+
+/* Runs: the six row actions in reading order (vs previous or "first run", Run again, Open in search, Save, CSV, same
+   search), in even lines, the same in every row: three to a line where the table is wide, two where it is narrower, and
+   the buttons one under the other where it is narrower still (a card of 800 to 959 px), so the table fits its card.
+   Where it scrolls anyway (narrower cards: tablets, phones) they go back to three to a line, and every row stays two
+   lines tall. The breakpoints are the width of the table's own card, beside the sidebar or not. */
+.sux-runs { container: sux-runs / inline-size; }
+.sux-runs .sux-table .row-actions { display: grid; grid-template-columns: minmax(6rem, auto) auto auto; justify-content: start; justify-items: start; gap: 6px 8px; }
+.sux-runs .sux-table td.num { white-space: nowrap; }
+/* Where the table fits, the headers set the widths: "Value at risk" keeps room for "224 hold value", and a longer
+   figure wraps under it instead of widening the table. */
+@container sux-runs (min-width: 836px) {
+  .sux-runs .sux-table td.num { white-space: normal; }
+  .sux-runs .sux-table th.num + th.num { min-width: 6.5rem; }
+}
+@container sux-runs (min-width: 836px) and (max-width: 1059.98px) {
+  .sux-runs .sux-table .row-actions { grid-template-columns: minmax(6rem, auto) auto; }
+}
+@container sux-runs (min-width: 836px) and (max-width: 959.98px) {
+  .sux-runs .sux-table .row-actions { display: flex; }
+  .sux-runs .sux-table .row-actions > .ghost { flex: 1 0 100%; justify-content: center; }
+}
+@container sux-runs (min-width: 836px) and (max-width: 864.98px) {
+  .sux-runs .sux-table th.num { white-space: normal; }
+  .sux-runs .sux-table th.num + th.num { min-width: 0; }
+}
+/* 800-835 px (beside the sidebar at 1100-1139, or a window of 841-880): stacked as above, the figures and their headers
+   wrap and the summary gives 2rem back, so the table still fits instead of scrolling. */
+@container sux-runs (min-width: 800px) and (max-width: 835.98px) {
+  .sux-runs .sux-sumcell { min-width: 11.5rem; }
+  .sux-runs .sux-table .row-actions { display: flex; }
+  .sux-runs .sux-table .row-actions > .ghost { flex: 1 0 100%; justify-content: center; }
+  .sux-runs .sux-table td.num, .sux-runs .sux-table th.num { white-space: normal; }
+}
+
+/* Saved: its four actions on two lines (Run now and Open in search, then Rename / notes and Delete), or the buttons one
+   under the other where the table would not fit its card otherwise. Below a 950 px card the last run wraps at its
+   spaces (a 5-digit count no longer sets the table's width; the run id stays whole), and narrower still (tablets) in a
+   column wide enough for "12,345 deployments ·" above the run id. Two lines again where the table scrolls anyway
+   (phones). */
+.sux-saved { container: sux-saved / inline-size; }
+.sux-saved td.sux-actcell .row-actions { min-width: 12.5rem; max-width: 17rem; }
+@container sux-saved (min-width: 723px) and (max-width: 911.98px) {
+  .sux-saved td.sux-actcell .row-actions { min-width: 0; }
+  .sux-saved td.sux-actcell .row-actions > .ghost { flex: 1 0 100%; justify-content: center; }
+  /* "Delete?" over [Delete] Keep */
+  .sux-saved .sux-confirm { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; }
+  .sux-saved .sux-confirm > .sux-danger { grid-area: 2 / 1; justify-content: center; }
+  .sux-saved .sux-confirm > .link { grid-area: 2 / 2; }
+}
+@container sux-saved (min-width: 723px) and (max-width: 949.98px) {
+  .sux-saved .sux-lastcell { white-space: normal; }
+  .sux-saved .sux-lastcell .mono { white-space: nowrap; }
+}
+@container sux-saved (min-width: 723px) and (max-width: 832.98px) {
+  .sux-saved .sux-lastcell { white-space: normal; min-width: 9rem; }
+  .sux-saved .sux-namecell { min-width: 170px; }
+}
+/* Delete? [Delete] Keep: one line where there is room */
+.sux-saved .sux-confirm { flex-wrap: wrap; }
 .sux-namecell { min-width: 180px; max-width: 320px; overflow-wrap: anywhere; }
 .sux-notes { color: var(--muted); font-size: 12.5px; white-space: pre-wrap; margin-top: 2px; }
 .sux-lastcell { white-space: nowrap; }
 .sux-pincell { width: 36px; }
+/* the pin button 10 px from the name, as the check box in Runs */
+.sux-table td.sux-pincell { padding-right: 0; }
 .sux-pin { padding: 1px 7px; font-size: 15px; line-height: 1.3; }
 .sux-pin[aria-pressed='true'] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .sux-inline { display: grid; gap: 6px; }
@@ -66,14 +143,23 @@ tr[data-sux-row].selected td { background: color-mix(in srgb, var(--link) 7%, va
 button.sux-danger { color: var(--hot); border-color: color-mix(in srgb, var(--hot) 45%, transparent); }
 .sux-chainblock { display: inline-flex; gap: 5px; align-items: center; margin-right: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sux-filter { background: color-mix(in srgb, var(--link) 7%, var(--panel)); border: 1px solid color-mix(in srgb, var(--link) 30%, transparent); margin: 0 0 14px; }
-.sux-cmpbtn { padding: 6px 14px; font-size: 13px; }
+/* A toolbar button, as tall as Clear beside it, with its text size (button.primary is 36 px with 14 px text; style.css
+   makes both buttons 40 px on phones). */
+.tactions > button.sux-cmpbtn { padding: 5px 14px; font-size: 13px; }
+@media (min-width: 641px) { .tactions > button.sux-cmpbtn { min-height: 32px; } }
 
 /* compare */
 .sux-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 @media (max-width: 760px) { .sux-sides { grid-template-columns: 1fr; } }
 .sux-side { padding: 14px 16px; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .sux-sidehead { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12.5px; }
+/* the run's title and its badges: a badge that does not fit beside the title goes under it, flush left (style.css's
+   .name .badge margin indented it) */
+.sux-side .name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.sux-side .name .badge { margin: 0; }
 .sux-side .row-actions { display: flex; gap: 10px; align-items: center; margin: 4px 0 0; }
+/* button.link sets 13 px; its neighbours are links in the row's small text */
+.sux-side .row-actions button.link { font-size: inherit; }
 .sux-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .sux-stats.sux-six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 @media (max-width: 980px) { .sux-stats, .sux-stats.sux-six { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -93,12 +179,34 @@ button.sux-danger { color: var(--hot); border-color: color-mix(in srgb, var(--ho
 .sux-cover .sux-bar { background: repeating-linear-gradient(135deg, var(--warn) 0 4px, color-mix(in srgb, var(--warn) 45%, var(--panel-2)) 4px 8px); }
 .sux-thresholds { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border); }
 .sux-thresholds .spacer { flex: 1; }
-.sux-thresholds label.mini input { width: 90px; }
+/* It wraps in groups, by its own width: the two links start a line of their own where one of them would otherwise be
+   left alone, and they fill their rows, as Apply does, where they no longer fit side by side (small phones). */
+.card:has(> .sux-thresholds) { container: sux-cmp / inline-size; }
+@container sux-cmp (min-width: 600px) and (max-width: 699.98px) {
+  .sux-thresholds > .spacer { flex-basis: 100%; }
+}
+@container sux-cmp (max-width: 311.98px) {
+  .sux-thresholds > a.ghost { flex: 1 1 100%; justify-content: center; }
+}
+@container sux-cmp (max-width: 274.98px) {
+  .sux-thresholds > button { flex: 1 1 100%; justify-content: center; }
+}
 .sux-sec { padding: 14px 16px; margin-top: 14px; }
 .sux-sec h2 { font-size: 16px; }
 .sux-sechead .hint { margin: 4px 0 10px; }
-.sux-diff td.contract { min-width: 220px; }
-.sux-diff td.contract a.name { display: block; }
+/* The diff tables share their column widths (fixed layout: automatic layout sized each table by its own rows, B was
+   45 px in one section and 212 px in the next), so A, B and Change line up from section to section at every width.
+   The figures share what the contract's address leaves (on one line where the table is 800 px or wider), from the width
+   of a SOURCE MATCH badge to that of "#1,234 SOURCE MATCH"; Change, which wraps at its spaces, may go narrower (to
+   96 px), so the contract keeps more on tablets. The widths are in cqw, the width of the table's own .tablewrap: table
+   layout treats a width that mixes % and px as auto. Below 628 px (phones) the table scrolls in its .tablewrap. */
+.tablewrap:has(> .sux-diff, > .sux-fields) { container-type: inline-size; }
+.sux-diff { table-layout: fixed; min-width: 628px; }
+.sux-diff th:first-child { width: 4rem; }
+.sux-diff th.num { width: clamp(134px, (100cqw - 4rem - 337px) / 3, 11.5rem); }
+.sux-diff th.num:last-child { width: clamp(96px, (100cqw - 4rem - 337px) / 3, 11.5rem); }
+/* a contract name longer than its column (TokenERC1155_OSRoyaltyFilter on a tablet) breaks rather than run into A */
+.sux-diff td.contract a.name { display: block; overflow-wrap: anywhere; }
 tr.sux-drained td:first-child, tr.sux-removed td:first-child { box-shadow: inset 3px 0 0 var(--hot); }
 tr.sux-added td:first-child { box-shadow: inset 3px 0 0 var(--ok); }
 tr.sux-valuedOnlyInB td:first-child, tr.sux-valuedOnlyInA td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
@@ -106,11 +214,24 @@ tr.sux-valuedOnlyInB td:first-child, tr.sux-valuedOnlyInA td:first-child { box-s
 /* query help */
 .sux-toc { margin: -10px 0 14px; font-size: 13px; }
 .sux-help .sux-sec:focus { outline: none; }
+.sux-help .sux-sec > h2 { margin-bottom: 12px; }
+/* Examples is no card: its grid of cards lines up with the cards above and below */
+.sux-help .sux-sec:not(.card) { padding-left: 0; padding-right: 0; }
 .sux-h3 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-.sux-fields td:first-child { white-space: nowrap; }
+/* The field tables share their column widths (fixed layout: automatic layout sized each by its own content), so the
+   five groups line up. Field, What and CLI take a share of the table's width (cqw, as in the diff tables), never less
+   than their longest word (bytecodeFlagsMode, feature:bytecode), and the explanation the rest. Narrower than 620 px
+   the table scrolls in its .tablewrap rather than squeeze the explanation under about 180 px; on phones it is 670 px
+   wide, so the explanation keeps about 234 px. */
+.sux-fields { table-layout: fixed; min-width: 620px; }
+@media (max-width: 640px) { .sux-fields { min-width: 670px; } }
+.sux-fields th:nth-child(1) { width: max(146px, 17cqw); }
+.sux-fields th:nth-child(2) { width: max(152px, 17cqw); }
+.sux-fields th:nth-child(4) { width: max(138px, 15cqw); }
+.sux-fields td { overflow-wrap: anywhere; }
 .sux-ex { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
 .sux-ex code { background: var(--code-bg); padding: 1px 6px; border-radius: 5px; overflow-wrap: anywhere; }
-.sux-examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-top: 10px; }
+.sux-examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px; margin-top: 10px; }
 .sux-example { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
 .sux-example h3 { font-size: 14px; }
 .sux-example p { margin: 0; font-size: 13px; }

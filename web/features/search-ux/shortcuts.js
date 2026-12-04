@@ -40,8 +40,9 @@ const drawerOpen = () => {
   const d = $('#drawer');
   return !!d && !d.hidden;
 };
-/** A modal other than our shortcut list is showing: an open <dialog> (any module's), or an aria-modal element on screen. */
-const modalOpen = () => $$('dialog[open], [aria-modal="true"]').some((d) => d !== dialog && !d.hidden && d.getClientRects().length > 0);
+/** A modal other than our shortcut list is showing: the nav menu (body.menu-open: the page behind it is inert), an open
+ *  <dialog> (any module's), or an aria-modal element on screen. */
+const modalOpen = () => document.body.classList.contains('menu-open') || $$('dialog[open], [aria-modal="true"]').some((d) => d !== dialog && !d.hidden && d.getClientRects().length > 0);
 const DIALOGISH = 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 const viewEl = () => $('#app [data-view]');
 

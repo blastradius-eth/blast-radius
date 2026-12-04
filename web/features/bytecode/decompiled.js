@@ -350,8 +350,10 @@ export function toolbarHtml(tab, d, folds = 0) {
           ${fns.map((f, i) => html`<option value="${i}">${visible(`${f.selector ? `${f.selector} ` : ''}${f.signature || f.name}`)}</option>`)}
         </select>
         ${folds > 0
-          ? html`<button type="button" class="ghost" data-bc-fold="all">Collapse all</button>
-              <button type="button" class="ghost" data-bc-fold="none">Expand all</button>`
+          ? html`<span class="bc-foldpair"
+              ><button type="button" class="ghost" data-bc-fold="all">Collapse all</button>
+              <button type="button" class="ghost" data-bc-fold="none">Expand all</button></span
+            >`
           : ''}
         <button type="button" class="ghost" data-bc-tolisting aria-disabled="true" title="Select a line first">Show in listing</button>`
       : ''}

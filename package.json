@@ -1,6 +1,6 @@
 {
   "name": "blast-radius",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Who else runs this vulnerable code? An open map of shared code across Ethereum deployments, ranked by value at risk.",
   "type": "module",
