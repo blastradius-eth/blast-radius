@@ -5,7 +5,8 @@
  *
  *   bytecode_code       id, code_hash (unique), analysis columns, MinHash signature, inferred compiler
  *   bytecode_selectors  (selector, code_id)      selector -> codes, and code -> selectors
- *   bytecode_lsh        (key, code_id)           band key -> codes (similarity candidates)
+ *   bytecode_lsh        (key, code_id)           band key -> codes (similarity candidates); `target` marks the
+ *                                                rows of codes that may get an inferred compiler (migration 144)
  *   bytecode_addresses  (chain_id, address)      what code was seen at an address, when, and whether it matched
  *                                                contracts.code_hash (ok | mismatch | nocode | empty | error)
  *   bytecode_signatures (selector)               names looked up remotely (signatures.ts)
@@ -13,7 +14,8 @@
  *   bytecode_event_signatures (topic)            event names looked up remotely (decompile-run.ts)
  */
 import { CHAINS } from '../../chains.ts';
-import { getBlob, kvGet, kvSet, now, putBlob, sha256, stmt } from '../../db/db.ts';
+import { getBlob, now, putBlob, sha256, stmt } from '../../db/db.ts';
+import { drain, drainPaced, type Steps } from '../../util/async.ts';
 import { satisfies, parseVersion } from '../../util/semver.ts';
 import { ANALYZER_VERSION, FLAGS, analyzeBytes, programTokens, type CodeAnalysis } from './analyze.ts';
 import { bytesToHex, hexToBytes } from './evm.ts';
@@ -131,6 +133,21 @@ MIGRATIONS.push({
       source TEXT NOT NULL,
       fetched_at INTEGER NOT NULL
     ) WITHOUT ROWID;
+  `,
+});
+
+// The LSH rows of codes that may get an inferred compiler (no metadata version, not a proxy: fixed by the analysis):
+// target 1, other codes 0. NULL (rows a version before 0.2.6 wrote, e.g. after a rollback) counts as a possible target.
+// A reference marks the inferences it can change (markNear) through the partial index, which holds the possible
+// targets only and covers the lookup, instead of reading every code that shares a band with it (thousands for a
+// family of near-identical pools, in every store of one of them).
+MIGRATIONS.push({
+  id: '144-bytecode-lsh-target',
+  sql: `
+    ALTER TABLE bytecode_lsh ADD COLUMN target INTEGER;
+    UPDATE bytecode_lsh SET target = 0 WHERE code_id IN (SELECT id FROM bytecode_code WHERE meta_version IS NOT NULL OR proxy IS NOT NULL);
+    UPDATE bytecode_lsh SET target = 1 WHERE target IS NULL;
+    CREATE INDEX IF NOT EXISTS bytecode_lsh_target ON bytecode_lsh(key, target) WHERE target IS NOT 0;
   `,
 });
 
@@ -259,7 +276,7 @@ export function codeBytes(row: Pick<CodeRow, 'blob'>): Uint8Array | null {
 }
 
 /** Write an analysis (insert, or replace an older version of the same code). Returns the code row. */
-export function storeAnalysis(codeHash: string, bytes: Uint8Array, a: CodeAnalysis): CodeRow {
+export function storeAnalysis(codeHash: string, bytes: Uint8Array, a: CodeAnalysis, opts: { mark?: boolean } = {}): CodeRow {
   const blob = putBlob(bytesToHex(bytes));
   const m = a.metadata;
   const vals = [
@@ -303,15 +320,23 @@ export function storeAnalysis(codeHash: string, bytes: Uint8Array, a: CodeAnalys
     ).run(codeHash, ...vals);
     id = Number(r.lastInsertRowid);
   }
-  // A code whose metadata names its compiler can lend it to similar code without: inferences made before may be stale.
-  if (m?.version) markReference();
+  // A code whose metadata names its compiler can lend it to similar code without: the inferences it can change are due.
+  // (Not while the backfill re-analyzes stored codes, `mark: false`: it re-checks every inference after that pass.)
+  if (opts.mark !== false && m?.version && a.sig) markNear(id, a.sig);
   const insSel = stmt('INSERT OR IGNORE INTO bytecode_selectors(selector, code_id) VALUES (?, ?)');
   for (const s of a.selectors) insSel.run(s, id);
   if (a.sig) {
-    const insLsh = stmt('INSERT OR IGNORE INTO bytecode_lsh(key, code_id) VALUES (?, ?)');
-    for (const k of bandKeys(a.sig)) insLsh.run(k, id);
+    // the same test as markNear's: no metadata version, not a proxy (the columns written above)
+    const target = (m?.version ?? null) === null && (a.proxy?.kind ?? null) === null ? 1 : 0;
+    const insLsh = stmt('INSERT OR IGNORE INTO bytecode_lsh(key, code_id, target) VALUES (?, ?, ?)');
+    for (const k of bandKeys(a.sig)) insLsh.run(k, id, target);
   }
-  setCache.delete(id);
+  // its shingle set is another one now: drop it, and its bytes from the cache's count
+  const cached = setCache.get(id);
+  if (cached) {
+    setCache.delete(id);
+    setCacheBytes -= cached.byteLength;
+  }
   return getCodeById(id)!;
 }
 
@@ -354,6 +379,15 @@ export function writeFeatures(chainId: number, address: string, row: CodeRow | n
 }
 
 /**
+ * The index lost a contract's code (a re-fetch whose code read failed: contracts.code_hash NULL) while the link still
+ * names the code seen before: forget it ('empty': checked again), so the read that finds the code again links it anew,
+ * as the code of a verified contract (linkAddress marks then; verifiedCompiler counts the contract only from then on).
+ */
+export function forgetLink(chainId: number, address: string): void {
+  stmt("UPDATE bytecode_addresses SET code_hash = NULL, status = 'empty' WHERE chain_id = ? AND address = ? AND status = 'ok'").run(chainId, address.toLowerCase());
+}
+
+/**
  * Record what was seen at an address, and refresh its code:* features. `fresh`: the code was analyzed just now (it is
  * new to the analysis), so a verified contract running it makes it a new reference for compiler inference.
  */
@@ -363,20 +397,40 @@ export function linkAddress(
   seen: { codeHash: string | null; row: CodeRow | null; status: AddressStatus; indexedHash?: string | null; source: string; block?: number | null; error?: string | null; fresh?: boolean },
 ): void {
   const a = address.toLowerCase();
+  const before = (stmt('SELECT code_hash FROM bytecode_addresses WHERE chain_id = ? AND address = ?').get(chainId, a) as { code_hash: string | null } | undefined)?.code_hash ?? null;
+  // A code with a metadata version lends its compiler only once an indexed contract runs it (isIndexedCode): one stored
+  // before any did (an admin's lookup of an address that is not indexed: report.ts analyzeNow) gets its first runner
+  // here. Its own storing marked already when it entered the analysis just now (storeAnalysis).
+  const firstRunner =
+    !!seen.row?.meta_version && !!seen.codeHash && !seen.fresh && before !== seen.codeHash && (seen.status === 'ok' || seen.status === 'mismatch') && !runByOther(seen.codeHash, chainId, a);
   stmt(
     `INSERT INTO bytecode_addresses(chain_id, address, code_hash, status, indexed_hash, source, block, checked_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(chain_id, address) DO UPDATE SET code_hash = excluded.code_hash, status = excluded.status, indexed_hash = excluded.indexed_hash,
        source = excluded.source, block = excluded.block, checked_at = excluded.checked_at, error = excluded.error`,
   ).run(chainId, a, seen.codeHash, seen.status, seen.indexedHash ?? null, seen.source, seen.block ?? null, now(), seen.error ? seen.error.slice(0, 300) : null);
   if (seen.status !== 'error') writeFeatures(chainId, a, seen.row);
-  // A verified contract whose code just entered the analysis, or turned out to be other code than the index recorded:
-  // its compiler now names that code (verifiedCompiler), so similar unverified code may get a compiler from it.
-  if (
-    (seen.fresh || seen.status === 'mismatch') &&
-    seen.codeHash &&
-    (stmt('SELECT verified FROM contracts WHERE chain_id = ? AND address = ?').get(chainId, a) as { verified: number | null } | undefined)?.verified === 1
-  )
-    markReference();
+  // Else: a verified contract now runs this code: the address is linked to it for the first time, or to other code than
+  // before (a fetch, the code re-read of a verified contract whose code could not be read, a backfill check finding
+  // other code than indexed); or code that just entered the analysis while a verified contract (any chain) already
+  // runs it. A verified compiler then names that code (verifiedCompiler), so similar unverified code may get a
+  // compiler from it. A check that finds the same code again changes nothing; nor does marking code with a metadata
+  // version that just entered the analysis again (storeAnalysis marked it).
+  if (firstRunner) markReference(seen.row);
+  else if (seen.row && seen.codeHash && !(seen.fresh && seen.row.meta_version)) {
+    const linked = before !== seen.codeHash;
+    const verified = linked && (stmt('SELECT verified FROM contracts WHERE chain_id = ? AND address = ?').get(chainId, a) as { verified: number | null } | undefined)?.verified === 1;
+    if (verified || (seen.fresh && !seen.row.meta_version && verifiedCompiler(seen.codeHash) !== null)) markReference(seen.row);
+  }
+}
+
+/**
+ * Does an address other than (chainId, a) run this code: a settled link, or an indexed code hash (any chain)? The
+ * address itself is left out: the core writes its contract row before the code analyzers run.
+ */
+function runByOther(codeHash: string, chainId: number, a: string): boolean {
+  if (stmt("SELECT 1 FROM bytecode_addresses WHERE code_hash = ? AND status IN ('ok', 'mismatch') AND NOT (chain_id = ? AND address = ?) LIMIT 1").get(codeHash, chainId, a)) return true;
+  // INDEXED BY: with the address term the planner may prefer the primary key's chain_id prefix (addressesWithCodeSql)
+  return chainsWithData().some((ch) => !!stmt('SELECT 1 FROM contracts INDEXED BY contracts_code WHERE chain_id = ? AND code_hash = ? AND address != ? LIMIT 1').get(ch, codeHash, ch === chainId ? a : ''));
 }
 
 /* ------------------------------------------------------------------ the code analyzer (core fetch hook) */
@@ -399,12 +453,25 @@ export function analyzeFetched(chainId: number, address: string, code: string, c
   linkAddress(chainId, address, { codeHash: hash, row, status: 'ok', source: 'fetch', fresh: analyzed });
 }
 
+/**
+ * How a code read now (an on-demand lookup) links an indexed contract, as the backfill's check links it: 'ok' when the
+ * index has this code; else 'mismatch', which verifiedCompiler and the code conditions count: other code than indexed,
+ * or code the index has none of (its code read failed, or a re-fetch lost it: forgetLink). A contract the core has not
+ * fetched yet ('queued', 'fetching') is linked 'ok': its fetch links it next.
+ */
+export function onDemandLink(c: { code_hash: string | null; status: string }, codeHash: string): { status: 'ok' | 'mismatch'; indexedHash: string | null } {
+  const other = c.code_hash ? c.code_hash !== codeHash : c.status !== 'queued' && c.status !== 'fetching';
+  return other ? { status: 'mismatch', indexedHash: c.code_hash } : { status: 'ok', indexedHash: null };
+}
+
 /* ------------------------------------------------------------------ similarity */
 
 /** Distinct shingle sets of stored codes, kept in memory up to a byte budget (least recently used first out). */
 const setCache = new Map<number, Float64Array>();
 let setCacheBytes = 0;
 const SET_CACHE_BYTES = 48 * 1024 * 1024;
+/** The shingle-set cache: entries, the bytes it counts, and the bytes its sets really hold (tests). */
+export const shingleCacheStats = () => ({ size: setCache.size, bytes: setCacheBytes, held: [...setCache.values()].reduce((n, s) => n + s.buffer.byteLength, 0) });
 
 export function shingleSetOf(row: Pick<CodeRow, 'id' | 'blob'>): Float64Array | null {
   const hit = setCache.get(row.id);
@@ -437,7 +504,18 @@ export const EXACT_LIMIT = 1500;
  * Codes similar to `row` at or above `threshold` (Jaccard of shingle sets), best first, the code itself excluded.
  * LSH band keys give candidates, the MinHash estimate prunes them, exact Jaccard (from the stored code) decides.
  */
-export function similarCodes(row: CodeRow, threshold: number, opts: { limit?: number; exactLimit?: number } = {}): { list: Similar[]; candidates: number; estimated: number } {
+export function similarCodes(row: CodeRow, threshold: number, opts: { limit?: number; exactLimit?: number } = {}): SimilarResult {
+  return drain(similarSteps(row, threshold, opts));
+}
+
+export type SimilarResult = { list: Similar[]; candidates: number; estimated: number };
+
+/**
+ * similarCodes in steps (util/async.ts Steps): one read of up to 500 candidate rows, or one exact comparison (a code's
+ * shingle set, about 2 ms when it is not cached). A whole lookup can take a few hundred milliseconds for code with
+ * thousands of near twins; drainPaced lets the event loop in between.
+ */
+export function* similarSteps(row: CodeRow, threshold: number, opts: { limit?: number; exactLimit?: number } = {}): Steps<SimilarResult> {
   const sig = blobToSig(row.minhash);
   if (!sig) return { list: [], candidates: 0, estimated: 0 };
   const keys = bandKeys(sig);
@@ -446,6 +524,7 @@ export function similarCodes(row: CodeRow, threshold: number, opts: { limit?: nu
     .filter((id) => id !== row.id);
   const scored: { id: number; codeHash: string; est: number; blob: string | null }[] = [];
   for (let i = 0; i < ids.length; i += 500) {
+    yield;
     const part = ids.slice(i, i + 500);
     const rows = stmt(`SELECT id, code_hash, minhash, blob FROM bytecode_code WHERE id IN (${part.map(() => '?').join(',')})`).all(...part) as {
       id: number;
@@ -461,13 +540,19 @@ export function similarCodes(row: CodeRow, threshold: number, opts: { limit?: nu
     }
   }
   scored.sort((a, b) => b.est - a.est || a.id - b.id);
-  const mine = shingleSetOf(row);
   const exactLimit = opts.exactLimit ?? EXACT_LIMIT;
+  // the code's own shingle set only when there is something to compare it with
+  let mine: Float64Array | null = null;
+  if (scored.length && exactLimit > 0) {
+    yield;
+    mine = shingleSetOf(row);
+  }
   const out: Similar[] = [];
-  scored.forEach((c, i) => {
+  for (const [i, c] of scored.entries()) {
     let similarity = c.est;
     let exact = false;
     if (mine && i < exactLimit) {
+      yield;
       const theirs = shingleSetOf(c);
       if (theirs) {
         similarity = jaccard(mine, theirs);
@@ -475,7 +560,7 @@ export function similarCodes(row: CodeRow, threshold: number, opts: { limit?: nu
       }
     }
     if (similarity >= threshold) out.push({ id: c.id, codeHash: c.codeHash, similarity, exact });
-  });
+  }
   out.sort((a, b) => b.similarity - a.similarity || a.id - b.id);
   return { list: opts.limit ? out.slice(0, opts.limit) : out, candidates: ids.length, estimated: scored.length };
 }
@@ -578,24 +663,76 @@ export function compilerOf(row: CodeRow, verified?: ReturnType<typeof verifiedCo
 export const INFER_MIN = 0.9;
 
 /**
- * When a code that can lend its compiler last appeared (unix seconds, kv): a code with a metadata version was stored
- * (storeAnalysis), a verified contract's code entered the analysis or turned out to be other code than indexed
- * (linkAddress), or a contract with code got verified source (the source analyzer). An inference made no later than
- * that may be stale: the new reference can be the better match, or the first one at all (an unverified copy analyzed
- * before its verified original).
+ * When an inference is due. A stored one (inferred_at: unix seconds) stands until a code appears that could change it:
+ * a reference, i.e. a code that can lend its compiler. That is a code with a metadata version being stored
+ * (storeAnalysis), or getting its first indexed contract (linkAddress: one an admin's lookup stored); a verified
+ * contract's code entering the analysis, or turning out to be other code than indexed (linkAddress); a contract with
+ * code getting verified source (the source analyzer). The new reference can be the better match, or the first one at
+ * all (an unverified copy analyzed before its verified original).
+ *
+ * markReference(ref) sets inferred_at = 0 ("due") on exactly the inferences ref can change: inferred codes whose
+ * similarity lookup (similarCodes) can find ref, i.e. that share an LSH band key with it and whose MinHash estimate
+ * clears the lookup's own cut (INFER_MIN - ESTIMATE_MARGIN). The work is proportional to ref's near neighbours, not
+ * to the index. Never inferred (NULL) is due too. Changes no event marks (a lender that stops lending: its contract
+ * runs other code now, leaves the index or loses its verification) wait for the backfill's daily re-check of every
+ * inference.
  */
-const REFERENCE_KEY = 'bytecode:reference-at';
-export const markReference = (): void => kvSet(REFERENCE_KEY, now());
-export const referenceAt = (): number => {
-  const v = kvGet<number>(REFERENCE_KEY);
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-};
-/** Should this code's compiler be inferred (again)? Never inferred, or inferred no later than the newest reference. */
-export const inferenceDue = (row: Pick<CodeRow, 'inferred_at'>, refAt: number = referenceAt()): boolean => row.inferred_at === null || row.inferred_at <= refAt;
+export function markReference(ref: Pick<CodeRow, 'id' | 'minhash'> | null | undefined): number {
+  const sig = ref ? blobToSig(ref.minhash) : null;
+  return ref && sig ? markNear(ref.id, sig) : 0;
+}
+
+function markNear(refId: number, sig: Uint32Array): number {
+  const keys = bandKeys(sig);
+  const cut = INFER_MIN - ESTIMATE_MARGIN;
+  const near = (
+    stmt(
+      // the planner would read every row under the keys (primary key) rather than the possible targets (migration 144)
+      `SELECT id, minhash FROM bytecode_code WHERE id IN (SELECT code_id FROM bytecode_lsh INDEXED BY bytecode_lsh_target
+         WHERE key IN (${keys.map(() => '?').join(',')}) AND target IS NOT 0)
+       AND id != ? AND inferred_at > 0 AND meta_version IS NULL AND proxy IS NULL AND inferred_from IS NOT ?`,
+    ).all(...keys, refId, VERIFIED_TWIN) as { id: number; minhash: Uint8Array | null }[]
+  )
+    .filter((r) => {
+      const s = blobToSig(r.minhash);
+      return !!s && estimate(sig, s) >= cut;
+    })
+    .map((r) => r.id);
+  for (let i = 0; i < near.length; i += 500) {
+    const part = near.slice(i, i + 500);
+    stmt(`UPDATE bytecode_code SET inferred_at = 0 WHERE id IN (${part.map(() => '?').join(',')})`).run(...part);
+  }
+  // an inference in progress (paced: it reads in steps) may have looked for similar code before this one was there
+  if (inFlight.size) {
+    const mine = new Set(keys);
+    for (const f of inFlight) if (!f.stale && f.id !== refId && bandKeys(f.sig).some((k) => mine.has(k)) && estimate(sig, f.sig) >= cut) f.stale = true;
+  }
+  return near.length;
+}
+
+/**
+ * inferred_from of a code whose compiler is that of a verified contract running it (compilerOf: no inference needed),
+ * stamped by the backfill (stampVerifiedTwin; any earlier inference is dropped). No reference marks it (markNear); the
+ * daily re-check of every code reads it again, and infers it once no verified contract runs it any more (until then a
+ * code whose twin stopped running it has no compiler).
+ */
+export const VERIFIED_TWIN = 'verified';
+export function stampVerifiedTwin(row: Pick<CodeRow, 'id' | 'minhash'>): void {
+  stmt('UPDATE bytecode_code SET inferred_compiler = NULL, inferred_version = NULL, inferred_from = ?, inferred_similarity = NULL, inferred_at = ? WHERE id = ? AND minhash IS ?').run(
+    VERIFIED_TWIN,
+    now(),
+    row.id,
+    row.minhash,
+  );
+}
+
+/** Should this code's compiler be inferred (again)? Never inferred, or marked due by a reference since (markReference). */
+export const inferenceDue = (row: Pick<CodeRow, 'inferred_at'>): boolean => row.inferred_at === null || row.inferred_at <= 0;
 
 /**
  * Does an indexed contract (on any chain) run this code, by its indexed code hash or as the backfill saw it? Codes
- * stored for an address that is not indexed (an admin's on-demand lookup) are not: they never lend their compiler.
+ * stored for an address that is not indexed (an admin's on-demand lookup) are not: they lend their compiler only once
+ * an indexed contract runs them (its link marks then: linkAddress).
  */
 export function isIndexedCode(codeHash: string): boolean {
   if (stmt(`SELECT 1 FROM bytecode_addresses WHERE code_hash = ? AND status IN ('ok', 'mismatch') LIMIT 1`).get(codeHash)) return true;
@@ -603,37 +740,77 @@ export function isIndexedCode(codeHash: string): boolean {
 }
 
 /**
+ * Inferences in progress in this process, read in steps with other work in between (inferCompilerPaced). A reference
+ * stored meanwhile that the inference may have missed (markNear: near code) makes its answer stale: it is returned to
+ * the caller but not stored, and the code stays due for the next run. (A reference another process stores, such as a
+ * CLI ingest next to the server, is not seen here: the daily re-check of every inference covers that rare overlap.)
+ */
+const inFlight = new Set<{ id: number; sig: Uint32Array; stale: boolean }>();
+/**
+ * Every inference in progress now stores nothing: backfill step 1 re-analyzed codes they may have read before (it
+ * marks nothing, and step 3's complete re-check of every code stores their answers instead).
+ */
+export function staleInFlight(): void {
+  for (const f of inFlight) f.stale = true;
+}
+/** How many inferences are in progress now (tests). */
+export const inferencesInFlight = (): number => inFlight.size;
+
+/**
  * For a code without a metadata version and without a verified twin: the compiler of the most similar code that has
  * one (metadata or verified), when the two are at least INFER_MIN similar and an indexed contract runs it. Stores the
- * answer (also "none"); inferenceDue says when it is worth asking again.
+ * answer (also "none"); inferenceDue says when it is worth asking again. The answer is stored only while the row still
+ * has the signature it was computed from: a caller that yielded to other work since it read `row` (the backfill and
+ * the bytecodeCompiler condition run in time slices) never writes an inference over a newer analysis.
  */
 export function inferCompiler(row: CodeRow): Compiler | null {
-  let found: { compiler: string; version: string; from: string; similarity: number } | null = null;
-  if (row.minhash) {
-    const { list } = similarCodes(row, INFER_MIN, { exactLimit: 200 });
-    for (const s of list) {
-      const other = getCodeById(s.id);
-      if (!other) continue;
-      const meta = other.meta_version && (other.meta_compiler === 'solc' || other.meta_compiler === 'vyper') ? { compiler: other.meta_compiler, version: xyz(other.meta_version) ?? other.meta_version } : null;
-      // a verified twin is indexed by definition; a metadata version counts only for code indexed contracts run
-      const v = meta ? (isIndexedCode(other.code_hash) ? meta : null) : verifiedCompiler(other.code_hash);
-      if (v) {
-        found = { ...v, from: other.code_hash, similarity: Math.round(s.similarity * 1000) / 1000 };
-        break;
+  return drain(inferSteps(row));
+}
+
+/**
+ * inferCompiler in steps, awaiting `pace()` between them (util/async.ts pacer): one code with thousands of near twins
+ * is a few hundred milliseconds of similarity checks, which then never hold the event loop in one piece.
+ */
+export function inferCompilerPaced(row: CodeRow, pace: () => Promise<boolean>): Promise<Compiler | null> {
+  return drainPaced(inferSteps(row), pace);
+}
+
+function* inferSteps(row: CodeRow): Steps<Compiler | null> {
+  const sig = blobToSig(row.minhash);
+  const me = sig && !isEphemeral(row) ? { id: row.id, sig, stale: false } : null;
+  if (me) inFlight.add(me);
+  try {
+    let found: { compiler: string; version: string; from: string; similarity: number } | null = null;
+    if (sig) {
+      const { list } = yield* similarSteps(row, INFER_MIN, { exactLimit: 200 });
+      for (const s of list) {
+        yield;
+        const other = getCodeById(s.id);
+        if (!other) continue;
+        const meta = other.meta_version && (other.meta_compiler === 'solc' || other.meta_compiler === 'vyper') ? { compiler: other.meta_compiler, version: xyz(other.meta_version) ?? other.meta_version } : null;
+        // a verified twin is indexed by definition; a metadata version counts only for code indexed contracts run
+        const v = meta ? (isIndexedCode(other.code_hash) ? meta : null) : verifiedCompiler(other.code_hash);
+        if (v) {
+          found = { ...v, from: other.code_hash, similarity: Math.round(s.similarity * 1000) / 1000 };
+          break;
+        }
       }
     }
+    // an in-memory code (an example that is not indexed) is never written; nor an answer a new reference made stale
+    if (!isEphemeral(row) && !me?.stale)
+      stmt('UPDATE bytecode_code SET inferred_compiler = ?, inferred_version = ?, inferred_from = ?, inferred_similarity = ?, inferred_at = ? WHERE id = ? AND minhash IS ?').run(
+        found?.compiler ?? null,
+        found?.version ?? null,
+        found?.from ?? null,
+        found?.similarity ?? null,
+        now(),
+        row.id,
+        row.minhash,
+      );
+    return found ? { compiler: found.compiler as 'solc' | 'vyper', version: found.version, source: 'inferred', similarity: found.similarity, from: found.from } : null;
+  } finally {
+    if (me) inFlight.delete(me);
   }
-  // an in-memory code (an example that is not indexed) is never written
-  if (!isEphemeral(row))
-    stmt('UPDATE bytecode_code SET inferred_compiler = ?, inferred_version = ?, inferred_from = ?, inferred_similarity = ?, inferred_at = ? WHERE id = ?').run(
-      found?.compiler ?? null,
-      found?.version ?? null,
-      found?.from ?? null,
-      found?.similarity ?? null,
-      now(),
-      row.id,
-    );
-  return found ? { compiler: found.compiler as 'solc' | 'vyper', version: found.version, source: 'inferred', similarity: found.similarity, from: found.from } : null;
 }
 
 /** Does a compiler answer satisfy 'vyper' + range? */

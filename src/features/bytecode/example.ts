@@ -16,7 +16,7 @@ import { getContract, stmt, tx } from '../../db/db.ts';
 import { rpc } from '../../sources/rpc.ts';
 import { hexToBytes } from './evm.ts';
 import { ANALYZER_VERSION } from './analyze.ts';
-import { chainsWithData, codeBytes, codeHashOf, ensureCode, ephemeralCode, getAddress, getCode, linkAddress, type CodeRow } from './store.ts';
+import { chainsWithData, codeBytes, codeHashOf, ensureCode, ephemeralCode, getAddress, getCode, linkAddress, onDemandLink, type CodeRow } from './store.ts';
 
 export const EIP1967_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
 
@@ -85,7 +85,8 @@ async function codeAt(chainId: number, address: string): Promise<CodeRow> {
   if (!c) return usable(getCode(hash)) ?? ephemeralCode(hash, bytes);
   return tx(() => {
     const { row, analyzed } = ensureCode(hash, bytes);
-    linkAddress(chainId, address, { codeHash: hash, row, status: c.code_hash && c.code_hash !== hash ? 'mismatch' : 'ok', indexedHash: c.code_hash !== hash ? c.code_hash : null, source: 'on-demand', fresh: analyzed });
+    // the contract as it is now: the core may have stored its code while this read was in flight
+    linkAddress(chainId, address, { codeHash: hash, row, ...onDemandLink(getContract(chainId, address) ?? c, hash), source: 'on-demand', fresh: analyzed });
     return row;
   });
 }

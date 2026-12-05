@@ -43,7 +43,7 @@ and `codes.json`, written by `scripts/evm-fixtures.ts`; below).
 | CLI | `bytecode backfill`, `bytecode show`, `bytecode similar`, `bytecode selector`, `bytecode stats`, `bytecode disasm`, `bytecode decompile` | group "Bytecode" |
 | Native tool | `evm -d` of wjmelements/evm, `vendor/evm/bin/evm` (`npm run evm:build`) or `BLAST_EVM_BIN` | the disassembler, run fenced; the TypeScript port where it is not built or fails ("Disassembler: wjmelements/evm") |
 | Health check | `bytecode:disassembler` | a line of the ops doctor: which disassembler runs (ok, skip when none is built, warn when one does not answer or is of another commit) |
-| Migrations | `140-bytecode-tables`, `141-bytecode-proxy-target-index`, `142-bytecode-no-proxy-shell-features`, `143-bytecode-decompiled` | tables `bytecode_*`; 142 drops `code:*` rows written for minimal-proxy shells; 143 adds the decompiler's cache and the event-name cache |
+| Migrations | `140-bytecode-tables`, `141-bytecode-proxy-target-index`, `142-bytecode-no-proxy-shell-features`, `143-bytecode-decompiled`, `144-bytecode-lsh-target` | tables `bytecode_*`; 142 drops `code:*` rows written for minimal-proxy shells; 143 adds the decompiler's cache and the event-name cache; 144 flags the LSH rows of codes that may get an inferred compiler (`target`) and indexes them for marking |
 | Web | drawer section `bytecode` (order 25) with its Code panel, search field `bytecode:conditions`, row badges `bytecode:compiler` and `bytecode:decompiled` | |
 
 ## The analysis (one per distinct code)
@@ -197,17 +197,27 @@ the token amounts. The pool sample is independent of the selector and analyzed d
   most 200 examples). An indexed contract's code is then stored like the backfill would; **the code of an address that
   is not indexed is analyzed in memory only**: `POST /api/query` is not a write route and a share link runs on open, so a
   query never grows the database, and attacker-chosen code never becomes a stored reference. (The admin-gated
-  `GET /api/bytecode/<chain>/<address>` may store one; such codes never lend their compiler, see below.) Evidence:
-  `bytecode 93% similar to 0x1234…5678`.
+  `GET /api/bytecode/<chain>/<address>` may store one; such a code lends its compiler only once an indexed contract runs
+  it, see below.) The lookup (up
+  to 1,500 exact comparisons, about 2 ms each when the code's shingle set is not cached) and the filter (one comparison
+  per row) yield to other requests between steps. Evidence: `bytecode 93% similar to 0x1234…5678`.
 - **`bytecodeCompiler`**: `{ bytecodeCompiler: 'vyper:0.2.15 || 0.2.16 || 0.3.0' | 'solc:^0.8.0' | 'vyper' }`
   (ranges as in the core compiler condition, `solidity` accepted for `solc`). A code's compiler is, in this order: its
   metadata version; else the compiler of a verified contract with identical code (any chain); else an inferred one:
   the compiler of the most similar code that has one and that an indexed contract runs, if at least 90% similar
-  (computed by the backfill, or on the fly within a 3 s budget). Inferences are asked again when newer reference code
-  appears (a code with a metadata version is stored, a verified contract's code enters the analysis, a contract gets
-  verified source: the kv marker `bytecode:reference-at`), so an unverified copy analyzed before its verified original
-  still gets the original's compiler: the condition re-checks a stored "nothing similar enough" that predates the
-  marker within its budget (past it: a warning), the backfill re-checks every due inference. Minimal proxies have no
+  (computed by the backfill, or on the fly within a 3 s budget, yielding to other requests between codes and between
+  the steps of one inference). An
+  inference is asked again when similar reference code appears: a code with a metadata version is stored or gets its
+  first indexed contract (one an admin's lookup stored), a verified
+  contract's code enters the analysis or is newly linked to it, a contract gets verified source (a contract the index
+  holds no code for at that moment, a re-fetch whose code read failed, has its old link dropped: the read that finds
+  the code again links it anew and marks). Each such event marks due (`inferred_at = 0`)
+  exactly the stored inferences that code can change: codes that share an LSH band with it and whose MinHash estimate
+  clears the similarity lookup's own cut (store.ts `markReference`, which reads only the LSH rows of codes that may get
+  an inferred compiler: a partial index, migration 144), never the whole index. So an unverified copy
+  analyzed before its verified original still gets the original's compiler: the condition re-checks a marked "nothing
+  similar enough" within its budget (past it: a warning), and the backfill re-checks every due inference on its next run
+  and every inference once a day (for changes no event marks). Minimal proxies have no
   compiler of their own (explorers "verify" clones by their implementation's source); they come in through their
   implementation. Evidence names the source, e.g.
   `vyper 0.2.15 inferred: bytecode 96% similar to verified 0x1234…5678 (no compiler metadata)`.
@@ -275,14 +285,46 @@ Shared behavior:
    limit (Infura's id-less -32005 answers) are asked again up to 4 times; what still fails is recorded as `error` and
    retried by the next run. Each batch commits on its own, so a cancelled or crashed run resumes where it stopped.
 3. Codes without a metadata version and without a verified twin get a compiler inference when it is due: never made,
-   or made no later than the newest reference code (`bytecode:reference-at`). Each inference is its own statement, so
-   no write transaction is held open across the similarity reads.
+   or marked due by similar reference code since (`inferred_at = 0`, see `bytecodeCompiler` above). Once a day
+   (`INFER_FULL_SEC`; kv `bytecode:inference-full-at`, the start of the last complete pass) and with `force`, every
+   such code is inferred again, which covers what no event marks (a lender that stops lending: its contract runs other
+   code now, leaves the index or loses its verification). So does the first run after step 1 re-analyzed anything (step 1
+   deletes that record before it starts, and marks nothing itself: new signatures can change any inference, and queries
+   run between its slices) and every run while kv `bytecode:reference-at` is there (written by versions before 0.2.6,
+   whose references marked nothing per code: an upgrade, or a rollback and upgrade again); the complete pass deletes
+   it. A code a verified contract runs needs no inference (its compiler is the verified one); it is stamped instead
+   (`inferred_from = 'verified'`, `inferred_at`): no reference marks it, the runs that re-check only the due codes
+   skip it, and a complete pass reads it again (and infers it once no verified contract runs it any more). Each
+   inference is its own statement, so no write transaction is held open across the similarity reads, and it is stored
+   only while the code still has the signature it was computed from, and only when no near reference was stored while
+   it was in progress (`store.ts` `inferCompilerPaced`: its lookup may have read the candidates before that code was
+   there; the code then stays due). An inference in progress while step 1 re-analyzed codes (a query's, in this
+   process) stores nothing either: the complete pass that follows a re-analysis stores every answer.
+
+**The run never holds the server.** The backfill runs on the server's thread, next to the requests it answers, so every
+step works in time slices (`src/util/async.ts` `slicing`, 15 ms): re-analysis and the recording of each `eth_getCode`
+batch in short transactions of their own, and the inference pass one code at a time, each inference in steps of its own
+(a read of up to 500 candidate rows, one exact comparison, one lender check: about 4 ms in all for most codes, a few
+hundred for code with thousands of near twins), with a turn of the event loop between slices, and one between the
+chains' backlog counts (a read of each chain's contracts). What is left in one piece is a single statement, one code's
+analysis with the code:* features of the addresses that run it (in step 1 too: a forced run or an analyzer upgrade
+re-analyzes a code that thousands of addresses run in one piece, about 90 ms for the largest on a laptop), or one
+code's own shingle set: on a copy of the live index (24k codes) a run with nothing to do holds the thread for at most
+about 30 ms at a time, a run after new references about 20 ms, a re-check of every inference about 65 ms (85 ms with
+`force`, which re-analyzes every code too; 390 ms, 1.1 s and 15.4 s before 0.2.6).
+Each run says how long the event loop was held at most while it ran (`loopMaxMs`, below): how long it took (`ms`)
+says nothing about that, since it yields to requests throughout. Before 0.2.6 one global
+marker (kv `bytecode:reference-at`, which the first complete pass now removes) made every inference due whenever any
+reference appeared, so every 10-minute run re-inferred all of them in one synchronous loop: 4.5 to 12 s during which
+the server answered nothing.
 
 **One backfill at a time per database.** Job dedupe (key `any`) only works inside one server, so the run also takes a
-lease in kv (`bytecode:backfill-lease`: owner, pid, start, expiry 120 s, refreshed after every batch) under
+lease in kv (`bytecode:backfill-lease`: owner, pid, start, expiry 120 s, refreshed after every batch of step 2 and
+every 5 s in steps 1 and 3) under
 `BEGIN IMMEDIATE`. A job that finds it held ends `done` with `skipped: "another bytecode backfill is running: cli (pid
 …), running since …"` and does nothing; the CLI refuses with that message and exits non-zero. A crashed run's lease
-expires; a run whose lease was taken over (it stalled past the expiry) stops at its next batch.
+expires; a run whose lease was taken over (it stalled past the expiry) stops at its next batch, slice or code (and
+records in full the batches it was already answered: their answers are paid for).
 
 Progress goes through `ctx.progress`, the signal is checked between batches, and the result is a summary per chain
 (`checked, ok, mismatch, foundCode, nocode, destroyed, errors, newCodes, rpcCalls, retried, batches, block`, and
@@ -291,7 +333,13 @@ configured; or the index holds contracts under a chain id the chain registry doe
 `src/chains.ts`, or rows another build wrote), which has no RPC at all and is named `chain <id>` in the log. That is one
 error in its summary, logged; its contracts stay pending, and the run goes on with the other chains instead of failing
 as a whole), plus
-`reanalyzed`, `inferred`, `inferChecked`, `aborted`, `ms` and, when the lease was held, `skipped`. Every result (a
+`reanalyzed`, `inferred`, `inferChecked`, `inferFull` (step 3 re-checked every inference to the end, not only the
+due ones: the daily re-check, the first run after a re-analysis or after a version before 0.2.6 ran, or `force`; a
+re-check stopped part-way is false, and the next run starts it again), `aborted`, `ms`, `loopMaxMs` (the longest the
+server's event loop was held while the run went on, in ms: how late a timer due every 10 ms fired at most, whatever
+held it, so within about a slice of the longest hold; the number to judge a run's effect on the server by, shown in the
+jobs list as "server held at most") and,
+when the lease was held, `skipped`. Every result (a
 skipped one too) also says what is left: `remaining` (indexed contracts on every chain still not checked after the
 run) and `remainingNote` ("indexed contracts not checked yet: their code:* features are not written yet").
 That is the ops feature's background-work convention: its doctor warns while the newest run of the `bytecode:pending`
@@ -1046,14 +1094,16 @@ a child process on a cached result, and `reasonLines` itself.
 |---|---|---|---|
 | `bytecode_code` | `id`, unique `code_hash` | `(meta_compiler, meta_version)`, `(inferred_compiler, inferred_version)`, `(version)`, `(proxy_target)` | one row per distinct code: blob key, metadata, dispatcher, proxy, flags, counts, MinHash (512-byte BLOB), inferred compiler |
 | `bytecode_selectors` | `(selector, code_id)` | `(code_id)` | selector → codes and back (INTEGER selectors) |
-| `bytecode_lsh` | `(key, code_id)` | `(code_id)` | band key (`band * 2^32 + hash`) → codes |
+| `bytecode_lsh` | `(key, code_id)` | `(code_id)`, `(key, target) WHERE target IS NOT 0` | band key (`band * 2^32 + hash`) → codes; `target` 1 for a code that may get an inferred compiler (no metadata version, not a proxy), 0 otherwise, NULL for rows a version before 0.2.6 wrote (a possible target) |
 | `bytecode_addresses` | `(chain_id, address)` | `(code_hash)`, `(chain_id, status)` | what code was seen at an address, when, at which block, status (`ok`, `mismatch`, `nocode` settle it; `empty` = the core handed over no code, `error` = the check failed: both re-checked), the indexed hash when it differs |
 | `bytecode_signatures` | `selector` | | remote names (JSON list; `[]` = nothing known) and when they were fetched |
 | `bytecode_decompiled` | `(code_hash, version)` | `(created_at)` | one decompiled result per code and decompiler version: brotli JSON (`data`, `stored` bytes, `size` before compression), the names it was made with (`names_hash`), `complete`, `timed_out` and the `timeout_ms` it had, run time `ms`, `created_at` |
 | `bytecode_event_signatures` | `topic` | | event names looked up remotely (JSON list; `[]` = nothing known), their source and when |
 
-KV keys: `bytecode:reference-at` (unix seconds of the newest reference code for compiler inference) and
-`bytecode:backfill-lease` (the running backfill: owner, via, pid, startedAt, expires).
+KV keys: `bytecode:inference-full-at` (unix seconds at which the last complete re-check of every compiler inference
+started) and `bytecode:backfill-lease` (the running backfill: owner, via, pid, startedAt, expires). Column
+`bytecode_code.inferred_at`: when the inference was made (or found unneeded: a verified twin, `inferred_from =
+'verified'`), NULL = never, 0 = due.
 
 Lookups by code hash on the core `contracts` table select only `address, code_hash` first, so SQLite stays on the
 covering index `contracts_code`; asked for more columns, its planner (with no `ANALYZE` statistics) scans the primary
@@ -1183,8 +1233,8 @@ All in the core now:
   memoized for a minute) and stores nothing (`POST /api/query` is limited to 60 per minute per client).
 - The selector report ranks by stored valuations, which may be at different blocks (each row says which); it never
   values anything itself. The query with the same selector values one block per chain.
-- Compiler inference is refreshed when references change by a marker with one-second resolution: a "nothing similar"
-  stored in the same second as a new reference is simply checked once more.
+- A reference stored by another process (a CLI ingest next to the server) does not stop an inference in progress in
+  the server from storing an answer that misses it; the daily re-check of every inference covers that rare overlap.
 
 ## How to test
 
@@ -1217,6 +1267,9 @@ contracts indexed without code, limit, resume, cancel, force, the lease against 
 a chain whose head block cannot be read, and contracts indexed on a chain the registry does not know: each an error in
 its summary while the other chains are checked),
 the schedule, the four conditions alone and combined, partial lists versus warnings, inference (including refreshes
-after newer reference code, and never from code outside the index), in-memory examples, the selector report's clones
+after newer reference code, exactly which inferences a reference marks, verified twins stamped and never marked, the
+pass triggers, answers left unstored when a near reference or a re-analysis came meanwhile, and never from code
+outside the index), time slicing (a turn of the event loop per code, per recorded answer, per step of one inference,
+stops in every step on a cancel or a lost lease, `loopMaxMs`), the shingle-set cache's accounting, in-memory examples, the selector report's clones
 and ranking, type aliases and declaration splitting, the enricher, the remote lookup (batched, verified, cached,
 bounded), every route (including the admin token on the write route) and the CLI in a child process.

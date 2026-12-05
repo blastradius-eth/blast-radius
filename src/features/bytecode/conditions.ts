@@ -12,6 +12,7 @@
 import { CANDIDATE_COLUMNS, httpError, type CandidateRow, type Condition, type ConditionCtx } from '../../core/registry.ts';
 import { getChain, isChainId, parseChain } from '../../chains.ts';
 import { stmt } from '../../db/db.ts';
+import { drainPaced, pacer } from '../../util/async.ts';
 import { parseVersion, satisfies, validateRange } from '../../util/semver.ts';
 import { FLAGS } from './analyze.ts';
 import { ensureExample } from './example.ts';
@@ -26,10 +27,9 @@ import {
   contractsByAddress,
   coverage,
   exampleAddress,
-  inferCompiler,
+  inferCompilerPaced,
   inferenceDue,
-  referenceAt,
-  similarCodes,
+  similarSteps,
   similarityOf,
   verifiedCompiler,
   type CodeRow,
@@ -388,7 +388,8 @@ export const similarCondition: Condition = {
     const threshold = similarityOfQuery(q);
     const sims = new Map<string, number>([[ex.code.code_hash, 1]]);
     if (ex.code.minhash) {
-      const { list } = similarCodes(ex.code, threshold);
+      // up to EXACT_LIMIT exact comparisons (about 2 ms each when not cached): in steps, the event loop in between
+      const { list } = await drainPaced(similarSteps(ex.code, threshold), pacer());
       for (const s of list) sims.set(s.codeHash, s.similarity);
     } else ctx.warn(`similarTo: ${short(ex.address)} is too small to compare by similarity (${ex.code.size} bytes); only byte-identical code matches.`);
     const ref = `${short(ex.address)}${ex.chainId === ctx.chainId ? '' : ` on ${getChain(ex.chainId).name}`}`;
@@ -403,27 +404,32 @@ export const similarCondition: Condition = {
     const codes = codeRowsByHash([...hashes.values()].map((x) => x.hash).filter((h): h is string => !!h));
     const ref = `${short(ex.address)}${ex.chainId === ctx.chainId ? '' : ` on ${getChain(ex.chainId).name}`}`;
     const t: Unjudged = { unknown: 0, unchecked: 0 };
-    const kept = rows.filter((r) => {
+    // an exact comparison per row (about 2 ms when not cached): a turn of the event loop between slices
+    const pace = pacer();
+    const kept: CandidateRow[] = [];
+    for (const r of rows) {
+      await pace();
       const seen = hashes.get(r.address)!;
       const h = seen.hash;
       if (!h) {
         unjudged(t, seen);
-        return false;
+        continue;
       }
       if (h === ex.code.code_hash) {
         addEvidence(ctx, r.address, `bytecode identical to ${ref}`);
-        return true;
+        kept.push(r);
+        continue;
       }
       const c = codes.get(h);
       if (!c) {
         unjudged(t, seen);
-        return false;
+        continue;
       }
       const s = similarityOf(ex.code, c);
-      if (!s || s.similarity < threshold) return false;
+      if (!s || s.similarity < threshold) continue;
       addEvidence(ctx, r.address, `bytecode ${pct(s.similarity)} similar to ${ref}`);
-      return true;
-    });
+      kept.push(r);
+    }
     unjudgedNote(ctx, 'Similar bytecode', t);
     return kept;
   },
@@ -445,25 +451,30 @@ export function parseCompilerSpec(spec: unknown): { kind: 'solc' | 'vyper'; rang
 const INFER_BUDGET_MS = 3000;
 const xyz = (v: string | null) => (parseVersion(v) ?? []).join('.') || null;
 
-/** Inference work of one condition call: a shared time budget, the reference marker, answers per code, the tallies. */
-type InferState = { t0: number; refAt: number; memo: Map<number, Compiler | null>; skipped: number; stale: number };
-const inferState = (): InferState => ({ t0: Date.now(), refAt: referenceAt(), memo: new Map(), skipped: 0, stale: 0 });
+/**
+ * Inference work of one condition call: a shared time budget, answers per code, the tallies, and the pace of its work
+ * (the condition yields to the event loop between codes, and between the steps of one inference, once a slice is used
+ * up: util/async.ts pacer, store.ts inferCompilerPaced).
+ */
+type InferState = { t0: number; memo: Map<number, Compiler | null>; skipped: number; stale: number; pace: () => Promise<boolean> };
+const inferState = (): InferState => ({ t0: Date.now(), memo: new Map(), skipped: 0, stale: 0, pace: pacer() });
 
 /**
  * The compiler a code was built with, for the bytecodeCompiler condition: compilerOf (metadata version, verified
  * twin, stored inference), inferring now when that is due and the time budget allows:
  *   - never inferred: inferred now; past the budget the code is counted in `skipped` (the list is partial)
- *   - "nothing similar enough" stored before newer reference code was indexed: inferred again (that code may be
- *     the original of this unverified copy); past the budget the stored answer stands, counted in `stale` (a warning)
- * A stored positive inference is kept (the backfill refreshes those when references change).
+ *   - "nothing similar enough" marked due by similar reference code indexed since (store.ts markReference): inferred
+ *     again (that code may be the original of this unverified copy); past the budget the stored answer stands,
+ *     counted in `stale` (a warning)
+ * A stored positive inference is kept (the backfill refreshes the due ones every run).
  */
-function effectiveCompiler(row: CodeRow, st: InferState, verified?: ReturnType<typeof verifiedCompiler>): Compiler | null {
+async function effectiveCompiler(row: CodeRow, st: InferState, verified?: ReturnType<typeof verifiedCompiler>): Promise<Compiler | null> {
   const known = compilerOf(row, verified);
   if (known && known.source !== 'inferred' && known.version) return known;
   if (row.proxy || !row.minhash || row.meta_version) return known;
   if (st.memo.has(row.id)) return st.memo.get(row.id)!;
   const never = row.inferred_at === null;
-  const due = never || (row.inferred_compiler === null && inferenceDue(row, st.refAt));
+  const due = never || (row.inferred_compiler === null && inferenceDue(row));
   if (!due) return known;
   if (Date.now() - st.t0 > INFER_BUDGET_MS) {
     if (never) st.skipped++;
@@ -471,7 +482,7 @@ function effectiveCompiler(row: CodeRow, st: InferState, verified?: ReturnType<t
     st.memo.set(row.id, known);
     return known;
   }
-  const c = inferCompiler(row) ?? (known?.source === 'metadata' ? known : null);
+  const c = (await inferCompilerPaced(row, st.pace)) ?? (known?.source === 'metadata' ? known : null);
   st.memo.set(row.id, c);
   return c;
 }
@@ -480,7 +491,7 @@ function inferNotes(ctx: ConditionCtx, st: InferState) {
   if (st.skipped) partial(ctx, `Bytecode compiler: ${st.skipped} unverified code(s) without metadata could not be checked within the time budget. The bytecode backfill precomputes them: ${BACKFILL_HINT}`);
   if (st.stale)
     ctx.warn(
-      `Bytecode compiler: ${st.stale} unverified code(s) without metadata had no similar reference when last checked, and newer reference code was indexed since; there was no time to check them again in this query. The bytecode backfill (every 10 minutes in the server) re-checks them.`,
+      `Bytecode compiler: ${st.stale} unverified code(s) without metadata had no similar reference when last checked, and similar reference code was indexed since; there was no time to check them again in this query. The bytecode backfill (every 10 minutes in the server) re-checks them.`,
     );
 }
 
@@ -502,7 +513,7 @@ export const compilerCondition: Condition = {
     return 'error' in p ? [p.error] : [];
   },
   active: (q) => typeof q.bytecodeCompiler === 'string' && q.bytecodeCompiler !== '',
-  seed: (q, ctx) => {
+  seed: async (q, ctx) => {
     const p = parseCompilerSpec(q.bytecodeCompiler);
     if ('error' in p) throw httpError(400, p.error);
     const chains = chainsWithData();
@@ -534,7 +545,7 @@ export const compilerCondition: Condition = {
       why.set(r.code_hash, `${p.kind} ${r.compiler_version} (verified source; no version in the bytecode metadata)`);
     }
     // 3. inferred, for code on this chain with neither (computed now when the backfill has not done it yet, or when
-    //    newer reference code may change a "nothing similar enough")
+    //    similar reference code indexed since may change a "nothing similar enough")
     const st = inferState();
     // codes run by unverified contracts on this chain (by indexed hash, or as the backfill saw them)
     const unverifiedHashes = new Set(
@@ -550,13 +561,14 @@ export const compilerCondition: Condition = {
     const open = [...codeRowsByHash([...unverifiedHashes]).values()].filter((b) => b.meta_version === null && b.proxy === null && b.minhash !== null).sort((a, b) => a.id - b.id);
     for (const row of open) {
       if (why.has(row.code_hash)) continue;
+      await st.pace();
       const v = verifiedCompiler(row.code_hash, chains);
       if (v) {
         // verified on another chain (verified twins on this chain were handled above)
         if (v.compiler === p.kind && satisfies(v.version, p.range)) why.set(row.code_hash, `${p.kind} ${v.version} (a verified contract has identical code)`);
         continue;
       }
-      const c = effectiveCompiler(row, st, null);
+      const c = await effectiveCompiler(row, st, null);
       if (c && c.source === 'inferred' && c.compiler === p.kind && c.version && satisfies(c.version, p.range)) {
         const ex = c.from ? exampleAddress(c.from, [ctx.chainId, ...chains.filter((x) => x !== ctx.chainId)]) : null;
         why.set(row.code_hash, `${p.kind} ${c.version} inferred: bytecode ${pct(c.similarity ?? 0)} similar to ${ex ? `${ex.verified ? 'verified ' : ''}${short(ex.address)}` : 'known code'} (no compiler metadata)`);
@@ -567,36 +579,37 @@ export const compilerCondition: Condition = {
     coverageNote(ctx);
     return rows;
   },
-  filter: (rows, q, ctx) => {
+  filter: async (rows, q, ctx) => {
     const p = parseCompilerSpec(q.bytecodeCompiler);
     if ('error' in p) throw httpError(400, p.error);
     const hashes = effectiveHashes(ctx.chainId, rows);
     const codes = codeRowsByHash([...hashes.values()].map((x) => x.hash).filter((h): h is string => !!h));
     const t: Unjudged = { unknown: 0, unchecked: 0 };
     const st = inferState();
-    const kept = rows.filter((r) => {
+    const kept: CandidateRow[] = [];
+    for (const r of rows) {
+      await st.pace();
       const seen = hashes.get(r.address)!;
       const h = seen.hash;
       const c = h ? codes.get(h) : undefined;
       let comp: Compiler | null = null;
-      if (c) comp = effectiveCompiler(c, st);
+      if (c) comp = await effectiveCompiler(c, st);
       else if (r.verified === 1 && r.compiler_version && (r.language === 'solidity' || r.language === 'vyper')) {
         // not analyzed: a verified row's own compiler still decides
         comp = { compiler: r.language === 'solidity' ? 'solc' : 'vyper', version: r.compiler_version, source: 'verified' };
       } else unjudged(t, seen);
-      const ok = !!comp && comp.compiler === p.kind && !!comp.version && satisfies(comp.version, p.range);
-      if (ok)
-        addEvidence(
-          ctx,
-          r.address,
-          comp!.source === 'metadata'
-            ? `bytecode metadata: ${p.kind} ${comp!.version}`
-            : comp!.source === 'verified'
-              ? `${p.kind} ${comp!.version} (verified source)`
-              : `${p.kind} ${comp!.version} inferred from ${pct(comp!.similarity ?? 0)} similar code`,
-        );
-      return ok;
-    });
+      if (!comp || comp.compiler !== p.kind || !comp.version || !satisfies(comp.version, p.range)) continue;
+      addEvidence(
+        ctx,
+        r.address,
+        comp.source === 'metadata'
+          ? `bytecode metadata: ${p.kind} ${comp.version}`
+          : comp.source === 'verified'
+            ? `${p.kind} ${comp.version} (verified source)`
+            : `${p.kind} ${comp.version} inferred from ${pct(comp.similarity ?? 0)} similar code`,
+      );
+      kept.push(r);
+    }
     unjudgedNote(ctx, 'Bytecode compiler', t);
     inferNotes(ctx, st);
     return kept;

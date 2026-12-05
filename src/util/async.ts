@@ -1,5 +1,60 @@
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/**
+ * Time slicing for long synchronous work on the server's thread (a backfill pass, a query's inferences): about
+ * `slicing.ms` of work, then one turn of the event loop, in which requests are answered. Tests set `ms` to 0, which
+ * yields at every step.
+ */
+export const slicing = { ms: 15 };
+
+/** One turn of the event loop: I/O callbacks (incoming requests) run before this resolves. */
+export const yieldNow = (): Promise<void> => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * The pace of one loop: `await pace()` between its steps yields to the event loop once `slicing.ms` passed since the
+ * last yield (resolving true), and otherwise returns at once (false). A step itself is never cut: keep steps short.
+ */
+export function pacer(): () => Promise<boolean> {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < slicing.ms) return false;
+    await yieldNow();
+    since = performance.now();
+    return true;
+  };
+}
+
+/**
+ * Synchronous work too long for one slice, written as steps: a generator that yields between its steps and returns its
+ * answer. `drain` runs it to the end at once (a caller that must answer synchronously); `drainPaced` awaits `pace()`
+ * between the steps, so the event loop gets its turns while the work goes on.
+ */
+export type Steps<T> = Generator<void, T, void>;
+
+export function drain<T>(steps: Steps<T>): T {
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+export async function drainPaced<T>(steps: Steps<T>, pace: () => Promise<boolean>): Promise<T> {
+  let done = false;
+  try {
+    for (;;) {
+      const r = steps.next();
+      if (r.done) {
+        done = true;
+        return r.value;
+      }
+      await pace();
+    }
+  } finally {
+    // never left suspended: its own finally blocks (cleanup) run whatever happened
+    if (!done) steps.return(undefined as T);
+  }
+}
+
 /** Progress callback for long-running jobs: units done so far, the total when known, and a short note. */
 export type Progress = (done: number, total?: number, note?: string) => void;
 /**

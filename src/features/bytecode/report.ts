@@ -25,6 +25,7 @@ import {
   getAddress,
   getCode,
   linkAddress,
+  onDemandLink,
   selectorsOf,
   similarCodes,
   verifiedCompiler,
@@ -105,15 +106,7 @@ export async function analyzeNow(chainId: number, address: string): Promise<Code
       return null;
     }
     const { row, analyzed } = ensureCode(hash, bytes);
-    if (c)
-      linkAddress(chainId, address, {
-        codeHash: hash,
-        row,
-        status: c.code_hash && c.code_hash !== hash ? 'mismatch' : 'ok',
-        indexedHash: c.code_hash && c.code_hash !== hash ? c.code_hash : null,
-        source: 'on-demand',
-        fresh: analyzed,
-      });
+    if (c) linkAddress(chainId, address, { codeHash: hash, row, ...onDemandLink(c, hash), source: 'on-demand', fresh: analyzed });
     return row;
   });
 }
@@ -208,7 +201,7 @@ export async function bytecodeDetail(chainId: number, address: string, opts: { f
   if (opts.lookup && sels.length) lookup = await lookupRemote(sels, { max: 100 });
   const own = contract?.verified === 1 ? { compiler: kindOf(contract.language), version: contract.compiler_version } : null;
   const comp: Compiler | null = compilerOf(row, own?.compiler && own.version ? { compiler: own.compiler, version: own.version } : verifiedCompiler(row.code_hash));
-  const inferredFrom = row.inferred_from ? exampleAddress(row.inferred_from, [chainId, ...CHAINS.map((c) => c.id).filter((c) => c !== chainId)]) : null;
+  const inferredFrom = row.inferred_compiler && row.inferred_from ? exampleAddress(row.inferred_from, [chainId, ...CHAINS.map((c) => c.id).filter((c) => c !== chainId)]) : null;
   return {
     ...base,
     code: {

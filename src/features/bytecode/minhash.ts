@@ -117,7 +117,8 @@ export function shingleSet(t: Uint8Array): Float64Array {
   keys.sort();
   let m = 0;
   for (let i = 0; i < n; i++) if (i === 0 || keys[i] !== keys[i - 1]) keys[m++] = keys[i];
-  return keys.subarray(0, m);
+  // a copy when there were repeats: a view would keep all n keys alive (the shingle-set cache counts m)
+  return m === n ? keys : keys.slice(0, m);
 }
 
 /** Exact Jaccard index of two sorted distinct key sets. Two empty sets are identical (1). */

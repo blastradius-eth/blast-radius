@@ -377,9 +377,11 @@ function paramsText(j) {
 }
 
 /** A finished job's result as short "key value" items (long values cut, the full text in the tooltip). */
-/** A finished job's result in words: its keys named plainly ("inference checked", not "inferChecked"), internal ones
- * left out (ms is the Time column; the note on what is left goes in that item's title). */
-const RESULT_WORDS = { inferChecked: 'inference checked', remaining: 'left' };
+/** A finished job's result in words: its keys named plainly ("inference checked", not "inferChecked"), a flag that is
+ * set by its name alone ("aborted", not "aborted true"), a measure with its unit, internal ones left out (ms is the Time
+ * column; the note on what is left goes in that item's title). */
+const RESULT_WORDS = { inferChecked: 'inference checked', inferFull: 'every inference re-checked', loopMaxMs: 'server held at most', remaining: 'left' };
+const RESULT_UNITS = { loopMaxMs: '\u00a0ms' };
 const RESULT_HIDDEN = new Set(['chainId', 'language', 'ms', 'remainingNote']);
 function resultItems(j) {
   const r = j.result;
@@ -390,7 +392,7 @@ function resultItems(j) {
     .slice(0, 8)
     .map(([k, v]) => {
       const word = RESULT_WORDS[k] ?? k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-      const text = `${word} ${Array.isArray(v) ? num(v.length) : typeof v === 'number' ? num(v) : String(v)}`;
+      const text = v === true ? word : `${word} ${Array.isArray(v) ? num(v.length) : typeof v === 'number' ? num(v) : String(v)}${RESULT_UNITS[k] ?? ''}`;
       const full = k === 'remaining' && typeof r.remainingNote === 'string' ? `${text}: ${r.remainingNote}` : text;
       return { text: text.length > 70 ? `${text.slice(0, 68)}…` : text, full };
     });

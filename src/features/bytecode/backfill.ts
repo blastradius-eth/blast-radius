@@ -12,10 +12,15 @@
  *     commits on its own, so a cancelled or crashed run resumes where it stopped (rows with status 'error' are
  *     retried).
  *  3. Codes with no compiler in their metadata and no verified twin get a compiler inferred from the most similar
- *     code that has one (Jaccard >= 0.9), for the bytecodeCompiler condition; again when newer reference code was
- *     indexed since (store.ts inferenceDue), so an unverified copy analyzed before its verified original gets it.
+ *     code that has one (Jaccard >= 0.9), for the bytecodeCompiler condition: the due ones (never inferred, or marked
+ *     by a similar reference code indexed since: store.ts markReference), so an unverified copy analyzed before its
+ *     verified original gets it; and every one once a day (INFER_FULL_SEC), for changes no reference marks.
  *
- * One backfill runs at a time per database: a lease in kv (owner, expiry; refreshed after every batch) is taken by
+ * The run shares the server's thread with requests: every step works in time slices (util/async.ts slicing), each a
+ * transaction or one inference of its own, with a turn of the event loop in between, so no request waits for a pass.
+ *
+ * One backfill runs at a time per database: a lease in kv (owner, expiry; refreshed after every batch of step 2 and
+ * every KEEP_MS in steps 1 and 3) is taken by
  * the job and by the CLI alike, so a CLI run next to a server job, or two servers on one file, never fetch the same
  * addresses twice. A run that finds the lease held stops at once and says by whom (`skipped`).
  */
@@ -25,7 +30,7 @@ import { errText, redact } from '../../config.ts';
 import { submitJob, waitForJob } from '../../core/jobs.ts';
 import { kvGet, kvSet, now, stmt, tx } from '../../db/db.ts';
 import { rpc } from '../../sources/rpc.ts';
-import { mapLimit, sleep } from '../../util/async.ts';
+import { mapLimit, pacer, sleep, slicing, yieldNow } from '../../util/async.ts';
 import { ANALYZER_VERSION, analyzeBytes } from './analyze.ts';
 import { hexToBytes } from './evm.ts';
 import {
@@ -35,13 +40,15 @@ import {
   codeHashOf,
   ensureCode,
   getCodeById,
-  inferCompiler,
+  inferCompilerPaced,
+  inferenceDue,
   linkAddress,
-  referenceAt,
+  staleInFlight,
+  stampVerifiedTwin,
   storeAnalysis,
+  VERIFIED_TWIN,
   verifiedCompiler,
   writeFeatures,
-  type CodeRow,
 } from './store.ts';
 
 export type BackfillParams = { chainId?: number; limit?: number; force?: boolean };
@@ -76,8 +83,21 @@ export type BackfillSummary = {
   chains: ChainSummary[];
   inferred: number;
   inferChecked: number;
+  /**
+   * Step 3 re-checked every inference, not only the due ones, to the end: the daily re-check (INFER_FULL_SEC), the
+   * first one after a re-analysis or after a version before 0.2.6 ran, or `force`. A re-check that stopped part-way is
+   * false here (and the next run starts it again).
+   */
+  inferFull: boolean;
   aborted: boolean;
   ms: number;
+  /**
+   * The longest the server's event loop was held while this run went on, in ms (holdWatch: how late a timer due every
+   * 10 ms fired, at most; any work counts, this run's included; within about a slice of the longest hold). A run yields
+   * to requests, so how long it took (`ms`) says nothing about how long a request waited: this does, and is what a
+   * watcher of the server's load judges a run by.
+   */
+  loopMaxMs: number;
   /** Set when another backfill held the lease: nothing was done. */
   skipped?: string;
   /**
@@ -101,7 +121,10 @@ export const REMAINING_NOTE = 'indexed contracts not checked yet: their code:* f
 /* ------------------------------------------------------------------ the lease: one backfill at a time per database */
 
 export const LEASE_KEY = 'bytecode:backfill-lease';
-/** Seconds a lease lasts without a refresh (a run refreshes it after every batch; a crashed run's lease expires). */
+/**
+ * Seconds a lease lasts without a refresh (a run refreshes it after every batch of step 2 and every KEEP_MS in steps 1
+ * and 3; a crashed run's lease expires).
+ */
 export const LEASE_SEC = 120;
 export type Lease = { owner: string; via: string; pid: number; startedAt: number; expires: number };
 
@@ -154,26 +177,75 @@ export function validateParams(p: Record<string, unknown>): string[] {
   return errs;
 }
 
-/** Step 1: re-analyze codes made by an older analyzer version, from their blobs. */
-function reanalyze(ctx: BackfillCtx, force: boolean, keep: () => boolean): number {
-  const rows = stmt(`SELECT id FROM bytecode_code WHERE version < ? ${force ? 'OR 1' : ''} ORDER BY id`).all(force ? Number.MAX_SAFE_INTEGER : ANALYZER_VERSION) as { id: number }[];
-  let n = 0;
-  for (let i = 0; i < rows.length; i += 200) {
-    if (ctx.signal.aborted || !keep()) break;
+/** How often a run in progress refreshes its lease (LEASE_SEC) while it works through a step in time slices. */
+const KEEP_MS = 5000;
+
+/**
+ * Work through `items` in transactions of about slicing.ms each (at least one item), with a turn of the event loop
+ * between them. Before each transaction (outside it) `go(done)` says whether to go on. Returns how many were done.
+ */
+async function inSlices<T>(items: readonly T[], each: (item: T) => void, go: (done: number) => boolean): Promise<number> {
+  let i = 0;
+  while (i < items.length && go(i)) {
+    const t0 = performance.now();
     tx(() => {
-      for (const { id } of rows.slice(i, i + 200)) {
+      do each(items[i++]);
+      while (i < items.length && performance.now() - t0 < slicing.ms);
+    });
+    if (i < items.length) await yieldNow();
+  }
+  return i;
+}
+
+/** keep() at most every KEEP_MS: a lease refresh is a write, and slices come every few milliseconds. */
+function keeper(keep: () => boolean): () => boolean {
+  let last = 0;
+  return () => {
+    if (Date.now() - last < KEEP_MS) return true;
+    last = Date.now();
+    return keep();
+  };
+}
+
+/**
+ * Step 1: re-analyze codes made by an older analyzer version, from their blobs. New signatures and metadata can change
+ * any inference, and requests run between the slices (a query may infer against a half re-analyzed index): the
+ * record of the last complete inference pass goes first, so step 3 re-checks every inference, in this run or, if it
+ * stops, the next. The re-analysis itself marks nothing (that would be one similarity lookup per code for nothing).
+ */
+async function reanalyze(ctx: BackfillCtx, force: boolean, keep: () => boolean): Promise<number> {
+  const rows = stmt(`SELECT id FROM bytecode_code WHERE version < ? ${force ? 'OR 1' : ''} ORDER BY id`).all(force ? Number.MAX_SAFE_INTEGER : ANALYZER_VERSION) as { id: number }[];
+  if (!rows.length) return 0;
+  stmt('DELETE FROM kv WHERE k = ?').run(INFER_FULL_KEY);
+  let n = 0;
+  let shown = 0;
+  const note = `re-analyzing stored codes (analyzer v${ANALYZER_VERSION})`;
+  const kept = keeper(keep);
+  let done = 0;
+  try {
+    done = await inSlices(
+      rows,
+      ({ id }) => {
         const row = getCodeById(id);
-        if (!row) continue;
+        if (!row) return;
         const bytes = codeBytes(row);
-        if (!bytes) continue; // no blob: the next fetch of one of its addresses analyzes it again
-        const fresh = storeAnalysis(row.code_hash, bytes, analyzeBytes(bytes));
+        if (!bytes) return; // no blob: the next fetch of one of its addresses analyzes it again
+        const fresh = storeAnalysis(row.code_hash, bytes, analyzeBytes(bytes), { mark: false });
         for (const a of stmt("SELECT chain_id, address FROM bytecode_addresses WHERE code_hash = ? AND status != 'error'").all(row.code_hash) as { chain_id: number; address: string }[])
           writeFeatures(a.chain_id, a.address, fresh);
         n++;
-      }
-    });
-    ctx.progress(Math.min(i + 200, rows.length), rows.length, `re-analyzing stored codes (analyzer v${ANALYZER_VERSION})`);
+      },
+      (at) => {
+        if (at - shown >= 200) ctx.progress((shown = at), rows.length, note);
+        return !ctx.signal.aborted && kept();
+      },
+    );
+  } finally {
+    // a query's inference still in progress may have read codes before their re-analysis: it stores nothing (step 3's
+    // complete re-check stores every answer instead), also when a slice failed. No other work ran since the last slice.
+    if (n) staleInFlight();
   }
+  ctx.progress(done, rows.length, note);
   if (n) ctx.log(`re-analyzed ${n} stored code(s) with analyzer v${ANALYZER_VERSION}`);
   return n;
 }
@@ -192,6 +264,16 @@ export function pendingCount(chainId: number, force = false): number {
 
 /** Contracts still to check on every chain with indexed contracts. */
 export const totalPending = (): number => chainsWithData().reduce((s, c) => s + pendingCount(c), 0);
+
+/** totalPending, paced between the chains (each count reads a chain's contracts): a run's end. */
+async function totalPendingPaced(pace: () => Promise<boolean>): Promise<number> {
+  let n = 0;
+  for (const c of chainsWithData()) {
+    await pace();
+    n += pendingCount(c);
+  }
+  return n;
+}
 
 /**
  * The live backlog for the ops doctor and exports (docs/features/ops.md, the background-work convention): kv
@@ -308,6 +390,33 @@ async function backfillChain(chainId: number, p: BackfillParams, ctx: BackfillCt
   const tag = `0x${s.block.toString(16)}`;
   ctx.log(`${name}: checking ${total} contract(s) at block ${s.block}`);
   let cursor = '';
+  // One answer of eth_getCode, recorded (a link of the address, a code analysis when the code is new).
+  const record = ({ r, got }: { r: { address: string; code_hash: string | null }; got: Awaited<ReturnType<typeof pool.batch>>[number] | undefined }) => {
+    if (!got || typeof got.result !== 'string') {
+      s.errors++;
+      linkAddress(chainId, r.address, { codeHash: null, row: null, status: 'error', source: 'backfill', block: s.block, error: String(got?.error?.message ?? 'no result') });
+      return;
+    }
+    const bytes = hexToBytes(got.result);
+    const hash = codeHashOf(bytes);
+    if (!hash) {
+      s.nocode++;
+      if (r.code_hash) s.destroyed++;
+      linkAddress(chainId, r.address, { codeHash: null, row: null, status: 'nocode', indexedHash: r.code_hash, source: 'backfill', block: s.block });
+      return;
+    }
+    const { row, analyzed } = ensureCode(hash, bytes);
+    if (analyzed) s.newCodes++;
+    // r.code_hash null: indexed as code-less (the index's own code fetch failed), but there is code
+    const same = hash === r.code_hash;
+    if (same) s.ok++;
+    else if (r.code_hash) s.mismatch++;
+    else s.foundCode++;
+    linkAddress(chainId, r.address, { codeHash: hash, row, status: same ? 'ok' : 'mismatch', indexedHash: same ? null : r.code_hash, source: 'backfill', block: s.block, fresh: analyzed });
+  };
+  // The eth_getCode calls of up to CONCURRENCY batches overlap, their recording does not: batches recording at once
+  // would each run a slice in the same turn of the event loop (three slices back to back before a request is answered).
+  let recording: Promise<unknown> = Promise.resolve();
   while (budget.left > 0 && !ctx.signal.aborted && keep()) {
     const page = stmt(
       `SELECT c.address, c.code_hash FROM contracts c WHERE c.chain_id = ? AND c.status != 'queued' AND c.address > ? AND ${pending(!!p.force)} ORDER BY c.address LIMIT ?`,
@@ -354,32 +463,12 @@ async function backfillChain(chainId: number, p: BackfillParams, ctx: BackfillCt
           /* leave them missing: recorded as errors below and retried by the next run */
         }
       }
-      tx(() => {
-        batch.forEach((r, i) => {
-          const got = res[i];
-          if (!got || typeof got.result !== 'string') {
-            s.errors++;
-            linkAddress(chainId, r.address, { codeHash: null, row: null, status: 'error', source: 'backfill', block: s.block, error: String(got?.error?.message ?? 'no result') });
-            return;
-          }
-          const bytes = hexToBytes(got.result);
-          const hash = codeHashOf(bytes);
-          if (!hash) {
-            s.nocode++;
-            if (r.code_hash) s.destroyed++;
-            linkAddress(chainId, r.address, { codeHash: null, row: null, status: 'nocode', indexedHash: r.code_hash, source: 'backfill', block: s.block });
-            return;
-          }
-          const { row, analyzed } = ensureCode(hash, bytes);
-          if (analyzed) s.newCodes++;
-          // r.code_hash null: indexed as code-less (the index's own code fetch failed), but there is code
-          const same = hash === r.code_hash;
-          if (same) s.ok++;
-          else if (r.code_hash) s.mismatch++;
-          else s.foundCode++;
-          linkAddress(chainId, r.address, { codeHash: hash, row, status: same ? 'ok' : 'mismatch', indexedHash: same ? null : r.code_hash, source: 'backfill', block: s.block, fresh: analyzed });
-        });
-      });
+      // Recorded in time slices, each committing on its own (a batch of new codes is a lot of analysis), one batch at a
+      // time, and all of it even when the run is stopped meanwhile: the answers are paid for.
+      const items = batch.map((r, i) => ({ r, got: res[i] }));
+      const mine = recording.then(() => inSlices(items, record, () => true));
+      recording = mine.catch(() => {});
+      await mine;
       s.checked += batch.length;
       ctx.progress(s.checked, total, `${name}: ${s.checked}/${total} checked, ${s.newCodes} new codes`);
     });
@@ -390,31 +479,113 @@ async function backfillChain(chainId: number, p: BackfillParams, ctx: BackfillCt
   return s;
 }
 
+/** Seconds between re-checks of every inference (step 3), for changes no reference marks (store.ts markReference). */
+export const INFER_FULL_SEC = 24 * 3600;
+/** kv: unix seconds at which the last complete re-check of every inference started. */
+export const INFER_FULL_KEY = 'bytecode:inference-full-at';
 /**
- * Codes that need a compiler inference: no metadata version, not a proxy, a signature, no verified twin, and the
- * inference is due (never made, or made no later than the newest reference code; every one with `force`).
+ * kv of versions before 0.2.6: when the newest reference code anywhere appeared, which made every inference due on
+ * every run. The first complete re-check of every inference removes it; while it is there (an upgrade, or a version
+ * before 0.2.6 ran since: references it saw marked nothing per code), every run re-checks every inference.
  */
-function inferenceTodo(force: boolean): CodeRow[] {
-  const chains = chainsWithData();
-  const rows = stmt(
-    `SELECT * FROM bytecode_code WHERE meta_version IS NULL AND proxy IS NULL AND minhash IS NOT NULL ${force ? '' : 'AND (inferred_at IS NULL OR inferred_at <= ?)'} ORDER BY id`,
-  ).all(...(force ? [] : [referenceAt()])) as CodeRow[];
-  return rows.filter((r) => !verifiedCompiler(r.code_hash, chains));
+export const LEGACY_REFERENCE_KEY = 'bytecode:reference-at';
+/** Ids per read of the inference candidates, so one read stays short even when the table is not in the page cache. */
+export const TODO_WINDOW = 5000;
+
+/**
+ * Ids of codes that may need a compiler inference: no metadata version, not a proxy, a signature; with `all` every
+ * one, else the due ones (store.ts inferenceDue). Read in id windows, with a turn of the event loop between them.
+ */
+async function inferenceTodo(all: boolean, pace: () => Promise<boolean>): Promise<number[]> {
+  const max = (stmt('SELECT MAX(id) m FROM bytecode_code').get() as { m: number | null }).m ?? 0;
+  const out: number[] = [];
+  for (let lo = 0; lo < max; lo += TODO_WINDOW) {
+    for (const r of stmt(
+      `SELECT id FROM bytecode_code WHERE id > ? AND id <= ? AND meta_version IS NULL AND proxy IS NULL AND minhash IS NOT NULL ${all ? '' : 'AND (inferred_at IS NULL OR inferred_at <= 0)'} ORDER BY id`,
+    ).all(lo, lo + TODO_WINDOW) as { id: number }[])
+      out.push(r.id);
+    await pace();
+  }
+  return out;
 }
 
-/** Step 3. Each inference is its own statement (no long write transaction around the similarity reads). */
-function inferAll(ctx: BackfillCtx, force: boolean, keep: () => boolean): { inferred: number; checked: number } {
-  const todo = inferenceTodo(force);
+/**
+ * Step 3: the due inferences, or every one once INFER_FULL_SEC passed since the last complete re-check (and with
+ * `force`). One inference at a time, each in steps (store.ts inferCompilerPaced: about 4 ms in all for most codes, a
+ * few hundred for code with thousands of near twins), with a turn of the event loop once a slice is used up. Its
+ * answer is one statement of its own, so no write transaction is held open across the similarity reads. A code a
+ * verified contract runs needs no inference (compilerOf names its verified compiler): it is stamped checked
+ * (inferred_at), so it is read again only when a reference marks it or at the next re-check of every inference.
+ */
+async function inferAll(ctx: BackfillCtx, force: boolean, keep: () => boolean, pace: () => Promise<boolean> = pacer()): Promise<{ inferred: number; checked: number; full: boolean }> {
+  const startedAt = now();
+  const last = kvGet<number>(INFER_FULL_KEY);
+  const legacy = !!stmt('SELECT 1 FROM kv WHERE k = ?').get(LEGACY_REFERENCE_KEY);
+  const full = force || legacy || typeof last !== 'number' || !Number.isFinite(last) || startedAt - last >= INFER_FULL_SEC;
+  const kept = keeper(keep);
+  const todo = await inferenceTodo(full, pace);
+  const chains = chainsWithData();
+  const why = force ? 'force' : legacy ? 'a version before 0.2.6 ran since the last one' : typeof last !== 'number' || !Number.isFinite(last) ? 'none recorded since the codes were analyzed' : 'the daily one';
+  const what = full ? `every code (a re-check of all: ${why})` : 'the due codes';
+  const note = (at: number) => `inferring compilers of unverified code without metadata, ${what}: ${at}/${todo.length}`;
   let inferred = 0;
   let checked = 0;
-  for (const row of todo) {
-    if (ctx.signal.aborted || (checked % 25 === 0 && !keep())) break;
-    if (inferCompiler(row)) inferred++;
+  let at = 0;
+  if (todo.length) ctx.progress(0, todo.length, note(0));
+  for (const id of todo) {
+    await pace();
+    if (ctx.signal.aborted || !kept()) break;
+    if (++at % 25 === 0) ctx.progress(at, todo.length, note(at));
+    // read now: other work ran meanwhile (a query inferred it, a reference marked it, a new analysis replaced it)
+    const row = getCodeById(id);
+    if (!row || row.meta_version !== null || row.proxy !== null || !row.minhash || (!full && !inferenceDue(row))) continue;
+    if (verifiedCompiler(row.code_hash, chains)) {
+      // its compiler is the verified one (compilerOf): stamped instead of inferred, and no reference marks it again
+      if (inferenceDue(row) || row.inferred_from !== VERIFIED_TWIN) stampVerifiedTwin(row);
+      continue;
+    }
+    if (await inferCompilerPaced(row, pace)) inferred++;
     checked++;
-    if (checked % 25 === 0 || checked === todo.length) ctx.progress(checked, todo.length, `inferring compilers of unverified code without metadata: ${checked}/${todo.length}`);
   }
-  if (todo.length) ctx.log(`compiler inference: ${inferred} of ${checked} code(s) without metadata matched a known compiler at >= 90% similarity`);
-  return { inferred, checked };
+  const complete = at === todo.length && !ctx.signal.aborted;
+  if (todo.length) {
+    ctx.progress(at, todo.length, note(at));
+    ctx.log(`compiler inference, ${what}: ${inferred} of ${checked} code(s) without metadata matched a known compiler at >= 90% similarity`);
+  }
+  if (full && complete) {
+    kvSet(INFER_FULL_KEY, startedAt);
+    stmt('DELETE FROM kv WHERE k = ?').run(LEGACY_REFERENCE_KEY);
+  }
+  return { inferred, checked, full: full && complete };
+}
+
+/**
+ * Watches how long the event loop is held while a run goes on: a timer every `everyMs`, and how late it fired, at most
+ * (at stop(), the time since its last turn counts too, so a hold at the very end is not missed). Any work counts, not
+ * only the run's. Approximate: up to `everyMs` short of the longest hold (one that starts just after a turn of the
+ * timer), or about one slice over it (Node's timers can let a due timer wait one more turn of the loop, as when it is
+ * set up inside a timer callback that goes on working). Measured on a copy of the live index: within 15 ms of a 1 ms
+ * probe's longest gap.
+ */
+export function holdWatch(everyMs = 10): { stop: () => number } {
+  let last = performance.now();
+  let max = 0;
+  const timer = setInterval(() => {
+    const t = performance.now();
+    max = Math.max(max, t - last - everyMs);
+    last = t;
+  }, everyMs);
+  timer.unref();
+  let stopped: number | null = null;
+  return {
+    stop: () => {
+      if (stopped === null) {
+        clearInterval(timer);
+        stopped = Math.max(0, Math.round(Math.max(max, performance.now() - last - everyMs)));
+      }
+      return stopped;
+    },
+  };
 }
 
 /**
@@ -423,12 +594,20 @@ function inferAll(ctx: BackfillCtx, force: boolean, keep: () => boolean): { infe
  */
 export async function runBackfill(p: BackfillParams, ctx: BackfillCtx, opts: { batch?: number; via?: string } = {}): Promise<BackfillSummary> {
   const t0 = Date.now();
+  // from the start: taking the lease waits for the database's write lock when another process holds it
+  const watch = holdWatch();
   const owner = crypto.randomBytes(8).toString('hex');
-  const got = acquireLease(owner, opts.via ?? 'backfill');
-  if (!got.ok) {
-    const skipped = `another bytecode backfill is running: ${leaseText(got.holder)}`;
-    ctx.log(`not started: ${skipped}`);
-    return { reanalyzed: 0, chains: [], inferred: 0, inferChecked: 0, aborted: false, ms: Date.now() - t0, skipped, remaining: publishBacklog(), remainingNote: REMAINING_NOTE };
+  try {
+    const got = acquireLease(owner, opts.via ?? 'backfill');
+    if (!got.ok) {
+      const skipped = `another bytecode backfill is running: ${leaseText(got.holder)}`;
+      ctx.log(`not started: ${skipped}`);
+      const remaining = publishBacklog();
+      return { reanalyzed: 0, chains: [], inferred: 0, inferChecked: 0, inferFull: false, aborted: false, ms: Date.now() - t0, loopMaxMs: watch.stop(), skipped, remaining, remainingNote: REMAINING_NOTE };
+    }
+  } catch (e) {
+    watch.stop(); // taking the lease failed (the database): the run ends here, and so does its watch
+    throw e;
   }
   let lost = false;
   const keep = () => {
@@ -440,24 +619,32 @@ export async function runBackfill(p: BackfillParams, ctx: BackfillCtx, opts: { b
     return !lost;
   };
   try {
-    const reanalyzed = reanalyze(ctx, !!p.force, keep);
+    const reanalyzed = await reanalyze(ctx, !!p.force, keep);
     const chains = p.chainId !== undefined ? [p.chainId] : chainsWithData();
     const budget = { left: p.limit ?? Number.POSITIVE_INFINITY };
     const out: ChainSummary[] = [];
+    // Paced between the chains and into step 3 as well: a chain with nothing to check returns without a turn of the
+    // event loop, so its count (a read of the chain's contracts) would run back to back with the next chain's and with
+    // step 3's first reads.
+    const pace = pacer();
     for (const c of chains) {
       if (ctx.signal.aborted || budget.left <= 0 || lost) break;
+      await pace();
       out.push(await backfillChain(c, p, ctx, budget, Math.max(1, Math.min(BATCH, opts.batch ?? BATCH)), keep));
     }
-    const inf = ctx.signal.aborted || lost ? { inferred: 0, checked: 0 } : inferAll(ctx, !!p.force, keep);
-    const remaining = publishBacklog();
+    await pace();
+    const inf = ctx.signal.aborted || lost ? { inferred: 0, checked: 0, full: false } : await inferAll(ctx, !!p.force, keep, pace);
+    const remaining = publishBacklog(await totalPendingPaced(pace));
     if (remaining) ctx.log(`${remaining} indexed contract(s) still to check (the schedule and the server's catch-up go on with them)`);
     return {
       reanalyzed,
       chains: out,
       inferred: inf.inferred,
       inferChecked: inf.checked,
+      inferFull: inf.full,
       aborted: ctx.signal.aborted || lost,
       ms: Date.now() - t0,
+      loopMaxMs: watch.stop(),
       remaining,
       remainingNote: REMAINING_NOTE,
     };
@@ -467,6 +654,7 @@ export async function runBackfill(p: BackfillParams, ctx: BackfillCtx, opts: { b
     publishBacklog();
     throw e;
   } finally {
+    watch.stop();
     if (!lost) releaseLease(owner);
   }
 }

@@ -39,7 +39,7 @@ import { compilerCondition, flagsCondition, selectorsCondition, similarCondition
 import { evmToolCheckAsync } from './evm-native.ts';
 import { rowSummary } from './report.ts';
 import { ROUTES } from './routes.ts';
-import { MIGRATIONS, analyzeFetched, featureCoverage, markReference } from './store.ts';
+import { MIGRATIONS, analyzeFetched, featureCoverage, forgetLink, getAddress, getCode, markReference } from './store.ts';
 
 for (const m of MIGRATIONS) registerMigration({ id: m.id, up: (db) => db.exec(m.sql) });
 
@@ -54,12 +54,22 @@ const analyzer = {
 };
 registerCodeAnalyzer(analyzer);
 
-// A contract with code that gets verified source lends its compiler to similar unverified code: compiler inferences
-// made before are due again (store.ts inferenceDue).
+// A contract with code that gets verified source lends its compiler to similar unverified code: the inferences that
+// code can change are due again (store.ts markReference). Its code is the indexed one, or the other code the backfill
+// found at the address (a mismatch), as verifiedCompiler counts them; code not analyzed yet is marked once it is.
 registerSourceAnalyzer({
   id: 'bytecode',
   analyze: ({ chainId, address }) => {
-    if (getContract(chainId, address)?.code_hash) markReference();
+    const hashes = new Set<string>();
+    const indexed = getContract(chainId, address)?.code_hash;
+    if (indexed) hashes.add(indexed);
+    const seen = getAddress(chainId, address.toLowerCase());
+    if (seen?.status === 'mismatch' && seen.code_hash) hashes.add(seen.code_hash);
+    // Indexed without code now (a re-fetch whose code read failed) while the link names the code it ran before: that
+    // code lends this contract's compiler only once the index has the code again, so the link is dropped and the read
+    // that finds the code links it anew (store.ts forgetLink, linkAddress).
+    else if (!indexed && seen?.status === 'ok') forgetLink(chainId, address);
+    for (const h of hashes) markReference(getCode(h));
   },
 });
 
