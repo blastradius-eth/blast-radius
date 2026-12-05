@@ -617,10 +617,16 @@ export const replaceRoute = (hash) => (shell.replaceRoute ? shell.replaceRoute(h
 const REG = { views: [], drawerSections: [], resultActions: [], rowBadges: [], resultColumns: [], searchFields: [], navBadges: [] };
 const owners = new WeakMap();
 const seq = new WeakMap();
+/** What add() calls an item ('result column "x"'), for the message of a module loader.done() rolls back. */
+const labels = new WeakMap();
 let counter = 0;
 /** Who registrations are attributed to while modules load; null once startup is over (see loader.done()). */
 let currentOwner = 'core';
 const disabled = new Set();
+/** Feature modules loader.done() rolled back because a module earlier in the load order kept one of their ids: owner → why. */
+const displaced = new Map();
+/** Startup's duplicate ids are settled (loader.done()): from now on a duplicate id fails at once. */
+let settled = false;
 
 /**
  * The feature module a registration comes from, read from the call stack: the innermost frame under /features/ on
@@ -662,9 +668,17 @@ function add(kind, item, label) {
   const owner = ownerFromStack() ?? currentOwner;
   if (owner === null) fail(`${label}: registrations are taken while a module's top-level code runs at startup, not later`);
   if (disabled.has(owner)) fail(`${owner} failed to load or timed out and was rolled back; not registering ${label}`);
-  const clash = REG[kind].find((x) => x.id === item.id);
-  if (clash) fail(`duplicate ${label} (already registered by ${ownerOf(clash)})`);
+  // Modules load in parallel, so which of two modules registers an id first depends on the network. During startup
+  // both registrations are kept (the registries list the one earlier in the load order), and loader.done() rolls back
+  // the later module, as if they had loaded one by one: whichever came first, and even when the earlier module fails
+  // meanwhile (then the later one keeps its id). An id the same module or the core holds fails at once, and so does any
+  // duplicate once startup is over.
+  const held = REG[kind].filter((x) => x.id === item.id).map(ownerOf);
+  if (held.includes(owner)) fail(`duplicate ${label} (already registered by ${owner})`);
+  if (held.includes('core')) fail(`duplicate ${label} (already registered by core)`);
+  if (held.length && settled) fail(`duplicate ${label} (already registered by ${held[0]})`);
   owners.set(item, owner);
+  labels.set(item, label);
   seq.set(item, counter++);
   REG[kind].push(item);
   emit('registry', kind);
@@ -827,30 +841,133 @@ export function registerNavBadge(b) {
   return add('navBadges', { id: b.id, viewId: b.viewId, poll: b.poll, everyMs, kind: b.kind === 'hot' ? 'hot' : 'info', label: b.label }, `nav badge "${b.id}"`);
 }
 
-const bySeq = (a, b) => (seq.get(a) ?? 0) - (seq.get(b) ?? 0);
+/**
+ * Ties sort by who registered: the core first, then the feature modules in the app's load order (loader.order), each
+ * module's own registrations in the order it made them. Feature modules load in parallel and run in whatever order
+ * their files arrive, so registration time alone would make the order depend on the network.
+ */
+const ranks = new Map();
+const rankOfOwner = (owner) => (owner === 'core' ? 0 : (ranks.get(owner) ?? ranks.size + 1));
+const rankOf = (item) => rankOfOwner(ownerOf(item));
+const bySeq = (a, b) => rankOf(a) - rankOf(b) || (seq.get(a) ?? 0) - (seq.get(b) ?? 0);
 const byOrder = (a, b) => a.order - b.order || bySeq(a, b);
-export const views = () => REG.views.slice().sort(byOrder);
-export const drawerSections = () => REG.drawerSections.slice().sort(byOrder);
-export const resultActions = () => REG.resultActions.slice().sort(byOrder);
-export const rowBadges = () => REG.rowBadges.slice().sort(byOrder);
-export const resultColumns = () => REG.resultColumns.slice().sort(byOrder);
-export const searchFields = () => REG.searchFields.slice().sort(byOrder);
-export const navBadges = () => REG.navBadges.slice().sort(bySeq);
+/** A registry's items, one per id: while two modules hold the same id (until loader.done()), the earlier one in the
+ *  load order. */
+function listed(kind) {
+  const items = REG[kind];
+  const first = new Map();
+  for (const x of items) {
+    const f = first.get(x.id);
+    if (!f || bySeq(x, f) < 0) first.set(x.id, x);
+  }
+  return first.size === items.length ? items.slice() : items.filter((x) => first.get(x.id) === x);
+}
+export const views = () => listed('views').sort(byOrder);
+export const drawerSections = () => listed('drawerSections').sort(byOrder);
+export const resultActions = () => listed('resultActions').sort(byOrder);
+export const rowBadges = () => listed('rowBadges').sort(byOrder);
+export const resultColumns = () => listed('resultColumns').sort(byOrder);
+export const searchFields = () => listed('searchFields').sort(byOrder);
+export const navBadges = () => listed('navBadges').sort(bySeq);
 
 /**
- * Used by the module loader in app.js: attribute registrations to an owner, roll a failed module back, and close
- * registration when startup is over. A registration is attributed to the feature module in its call stack when there
- * is one (so a module that registers after an await is still recognized), else to the module loading now.
+ * The feature modules' deadline (app.js): guard(p) settles as p does, unless it is still waiting when `idleMs` pass with
+ * no progress, or `maxMs` after the start. Progress is a call to progress() (a file of the app finished downloading) or
+ * a guarded promise settling. The modules download together and share the link, so on a slow one the last of them can
+ * need far more than `idleMs` from the start while files keep arriving. When nothing arrives for `idleMs`, only the
+ * first one still waiting (in the order guard() was called) fails, and the next one gets `idleMs` more, as when they
+ * loaded one by one: a stalled download fails `idleMs` after the last arrival, and a link or server that pauses
+ * costs one module per `idleMs`, not all of them. At `maxMs` every one still waiting fails. stop() ends it: its timers
+ * are cleared and later progress is ignored.
+ */
+export function loadDeadline({ idleMs, maxMs }) {
+  let done = false;
+  let idle = null;
+  const waiting = []; // the reject functions of the guards still waiting, in guard() order
+  const failFirst = () => {
+    idle = null;
+    waiting.shift()?.(new Error(`did not finish loading: nothing arrived for ${idleMs / 1000} s`));
+    if (waiting.length) progress(); // the next one waiting gets its own idleMs
+  };
+  const progress = () => {
+    if (done) return;
+    clearTimeout(idle);
+    idle = setTimeout(failFirst, idleMs);
+  };
+  const stop = () => {
+    done = true;
+    clearTimeout(idle);
+    clearTimeout(max);
+  };
+  const max = setTimeout(() => {
+    stop();
+    for (const reject of waiting.splice(0)) reject(new Error(`did not finish loading within ${maxMs / 1000} s`));
+  }, maxMs);
+  progress();
+  return {
+    progress,
+    guard: (p) =>
+      new Promise((resolve, reject) => {
+        waiting.push(reject);
+        if (idle === null) progress();
+        const settle = (fn, v) => {
+          const i = waiting.indexOf(reject);
+          if (i < 0) return; // failed already: the deadline answered for it
+          waiting.splice(i, 1);
+          fn(v);
+          progress();
+        };
+        Promise.resolve(p).then(
+          (v) => settle(resolve, v),
+          (e) => settle(reject, e),
+        );
+      }),
+    stop,
+  };
+}
+
+/**
+ * Used by the module loader in app.js: order the feature modules, roll a failed module back, and close registration
+ * when startup is over. A registration is attributed to the feature module in its call stack when there is one (so a
+ * module that registers after an await is still recognized, and modules loading in parallel never mix), else to the
+ * owner begin() named (the core when none is: app.js loads every module at once and never names one).
  */
 export const loader = {
+  /** The feature modules about to load, in the app's order: registries sort their ties by it (see bySeq). */
+  order(owners) {
+    ranks.clear();
+    owners.forEach((owner, i) => ranks.set(owner, i + 1));
+  },
   begin(owner) {
     currentOwner = owner;
   },
+  /** Registrations go to the core again: startup goes on (its duplicate ids are settled by done()). */
   end() {
     currentOwner = 'core';
+    settled = false;
   },
-  /** Startup is over: a registration no feature module's code makes is refused from now on (it throws). */
+  /**
+   * Startup is over: every module has settled. Duplicate ids are settled as if the modules had loaded one by one: in
+   * the load order (the core first), a module that still holds an id an earlier module kept is rolled back
+   * (loader.displaced() says why). From now on a duplicate id fails at once, and a registration no feature module's
+   * code makes is refused (it throws).
+   */
   done() {
+    const kept = new Map(); // `${kind} ${id}` -> the owner that keeps it
+    const all = Object.keys(REG).flatMap((kind) => REG[kind].map((x) => ({ kind, x, owner: ownerOf(x) })));
+    const byRank = [...new Set(all.map((e) => e.owner))].sort((a, b) => rankOfOwner(a) - rankOfOwner(b));
+    for (const owner of byRank) {
+      const mine = all.filter((e) => e.owner === owner);
+      const lost = mine.find((e) => kept.has(`${e.kind} ${e.x.id}`));
+      if (lost) {
+        const by = kept.get(`${lost.kind} ${lost.x.id}`);
+        const removed = loader.disable(owner);
+        displaced.set(owner, { error: `web registry: duplicate ${labels.get(lost.x)} (also registered by ${by}, which loads first)`, removed });
+        continue;
+      }
+      for (const e of mine) kept.set(`${e.kind} ${e.x.id}`, owner);
+    }
+    settled = true;
     currentOwner = null;
   },
   /** Remove everything `owner` registered and refuse its later registrations. Returns how many items were removed. */
@@ -865,6 +982,11 @@ export const loader = {
       emit('registry', kind);
     }
     return n;
+  },
+  /** Why done() rolled `owner` back: a module earlier in the load order kept one of its ids ({ error, removed }), or
+   *  null. */
+  displaced(owner) {
+    return displaced.get(owner) ?? null;
   },
   /** What `owner` registered, by kind (kinds with none left out). */
   count(owner) {

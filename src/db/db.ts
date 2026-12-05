@@ -174,6 +174,8 @@ export type ContractRow = {
 
 let db: DatabaseSync | null = null;
 const stmtCache = new Map<string, StatementSync>();
+/** How many times a database was opened in this process, so changeKey() never mistakes one database for another. */
+let opened = 0;
 
 /**
  * Under the test runner (node --test sets NODE_TEST_CONTEXT) refuse to open anything inside the repo's data/
@@ -200,6 +202,7 @@ export function openDb(file = DB_PATH): DatabaseSync {
   // No REGEXP SQL function on purpose: it would run patterns on the main thread with no time budget. Features match
   // user patterns with scanSources/scanNames (src/query/regex.ts), which run in a worker under a deadline.
   db = d;
+  opened++;
   attachMigrationsDb(d);
   try {
     runMigrations(d);
@@ -239,6 +242,17 @@ export function dbFile(): string | null {
   if (!db) return null;
   const loc = db.location();
   return loc ? loc : null;
+}
+
+/**
+ * A token that changes whenever the index may have changed: a write through this process's connection
+ * (total_changes()), a commit by another process (PRAGMA data_version), or another database opened (tests, tools).
+ * Two one-row reads, no table access.
+ */
+export function changeKey(): string {
+  const writes = (stmt('SELECT total_changes() AS n').get() as { n: number }).n;
+  const others = (stmt('PRAGMA data_version').get() as { data_version: number }).data_version;
+  return `${opened}:${writes}:${others}`;
 }
 
 export function stmt(sql: string): StatementSync {

@@ -9,6 +9,14 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
+    <!-- Fetched alongside app.js instead of after it: its toolkit and the core modules it loads first (a test keeps
+         this list equal to app.js's import of lib.js and its CORE_MODULES). -->
+    <link rel="modulepreload" href="/lib.js" />
+    <link rel="modulepreload" href="/drawer/contract.js" />
+    <link rel="modulepreload" href="/views/search.js" />
+    <link rel="modulepreload" href="/views/index.js" />
+    <link rel="modulepreload" href="/views/replays.js" />
+    <link rel="modulepreload" href="/views/about.js" />
   </head>
   <body class="app">
     <a class="skip" href="#app">Skip to content</a>

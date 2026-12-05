@@ -128,6 +128,31 @@ test('GET /api/chains and /api/stats count rows per status and proxies on every 
   assert.equal(stats.byChain['1'].proxies, 1);
 });
 
+test("GET /api/stats and /api/chains show a write at once (a small index is counted again every time) and agree on Ethereum's counts", async () => {
+  const before = (await call('GET', '/api/stats')).json;
+  assert.deepEqual(
+    [before.indexed, before.verified, before.byLanguage, before.byStatus, before.proxies],
+    [before.byChain['1'].indexed, before.byChain['1'].verified, before.byChain['1'].byLanguage, before.byChain['1'].byStatus, before.byChain['1'].proxies],
+    'the top level is Ethereum',
+  );
+  const key = db.changeKey();
+  const extra = `0x${'5'.repeat(40)}`;
+  d.prepare("INSERT INTO contracts(chain_id, address, status, discovered_at) VALUES (1, ?, 'queued', 0)").run(extra);
+  assert.notEqual(db.changeKey(), key, 'a write changes the key');
+  try {
+    const stats = (await call('GET', '/api/stats')).json;
+    assert.equal(stats.indexed, before.indexed + 1);
+    assert.equal(stats.byStatus.queued, before.byStatus.queued + 1);
+    const eth = ((await call('GET', '/api/chains')).json as { id: number; queued: number; indexed: number }[]).find((c) => c.id === 1)!;
+    assert.deepEqual([eth.queued, eth.indexed], [stats.byStatus.queued, stats.indexed]);
+  } finally {
+    d.prepare('DELETE FROM contracts WHERE chain_id = 1 AND address = ?').run(extra);
+  }
+  assert.deepEqual((await call('GET', '/api/stats')).json.byStatus, before.byStatus, 'and the delete too');
+  for (const p of ['/api/stats', '/api/chains'])
+    assert.match((await fetch(`http://127.0.0.1:${port}${p}`)).headers.get('server-timing') ?? '', /^counts;dur=\d+\.\d$/, `${p} says how long counting took`);
+});
+
 test('GET /api/features lists the code-feature vocabulary of the analyzer, and /logout is rate-limited like /login', async () => {
   const f = (await call('GET', '/api/features')).json;
   assert.deepEqual(f.codeFeatures, JSON.parse(JSON.stringify(CODE_FEATURES)));

@@ -159,7 +159,16 @@ export async function openPlan(result, rows) {
     if (dlg.open) dlg.close();
     dlg.remove();
     if (openDialog?.dlg === dlg) openDialog = null;
-    if (back && document.contains(back)) back.focus({ preventScroll: true });
+    if (back && document.contains(back)) {
+      back.focus({ preventScroll: true });
+      // The button is in the results' closed "More" menu (the plan was opened from it, or the window narrowed while the
+      // plan was open): an item of a closed menu cannot take focus, the menu's summary can.
+      if (document.activeElement !== back) back.closest('details:not([open])')?.querySelector(':scope > summary')?.focus({ preventScroll: true });
+    }
+    // The button that opened the plan is gone (a banner's, removed once its lookup finished): the page takes focus, so
+    // the keyboard does not start over at the top of the document.
+    const now = document.activeElement;
+    if (!now || now === document.body) $('#app')?.focus({ preventScroll: true });
   };
   openDialog = { dlg, dismiss };
   dlg.addEventListener('cancel', (e) => {

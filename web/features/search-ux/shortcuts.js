@@ -5,7 +5,7 @@
 // keyDecision() in logic.js. Every move is announced through an aria-live region, so the cursor works with a screen
 // reader too.
 
-import { $, $$, html, navigate, openContract, setHTML } from '../../lib.js';
+import { $, $$, html, navigate, on, openContract, setHTML } from '../../lib.js';
 import { SHORTCUTS, createSequencer, keyDecision, rowText, shortcutKey } from './logic.js';
 import { suggestionsOpen } from './autocomplete.js';
 
@@ -150,20 +150,49 @@ function toggleRow() {
   announce(`${box.checked ? 'Selected' : 'Deselected'}: ${rowLabel(r)}`);
 }
 
+/** Whether a URL names the search page ('', '#/', '#/search', a share link), not another page or an in-page anchor. */
+const isSearchUrl = (h) => h === '' || h === '#' || /^#\/(search)?(?:[/?]|$)/i.test(h);
+
+/** Stops waiting for the search page ('/' pressed again before it rendered: one wait is enough). */
+let stopWaiting = null;
+
 function focusSearch() {
+  stopWaiting?.();
   const go = () => {
     const pane = $('#qform [data-pane]:not([hidden])');
     const input = pane && $$('input, textarea', pane).find((x) => !x.disabled && x.offsetParent !== null && !['checkbox', 'radio', 'hidden'].includes(x.type));
-    if (input) {
-      input.focus();
-      announce('Search form');
-    }
+    if (!input) return;
+    input.focus();
+    // Focus can be refused (the page is inert under the open menu): then there is nothing to say.
+    if (document.activeElement === input) announce('Search form');
   };
-  if (viewEl()?.dataset.view === 'search') go();
-  else {
-    navigate('#/search');
-    setTimeout(go, 60);
-  }
+  if (viewEl()?.dataset.view === 'search') return go();
+  // The form is there once the search page has rendered: right away, or (during startup) once the app has what the page
+  // needs. Before the first render, a URL that names the search page (a share link) is rendered as it is: '/' waits for
+  // it rather than replacing it with the bare search page. Focus then moves only if it is still where the key was
+  // pressed, on the page the router focused, or where the search page put it while rendering: never out of the drawer,
+  // the menu, or a field the user moved to meanwhile. Going to another page first (a link, Back) ends the wait.
+  const from = document.activeElement;
+  const stop = () => {
+    off();
+    window.removeEventListener('hashchange', away);
+    if (stopWaiting === stop) stopWaiting = null;
+  };
+  const away = () => {
+    if (!isSearchUrl(location.hash)) stop();
+  };
+  const off = on('route', (e) => {
+    stop();
+    if (e?.id !== 'search') return;
+    setTimeout(() => {
+      if (drawerOpen() || modalOpen()) return;
+      const a = document.activeElement;
+      if ([from, document.body, $('#app')].includes(a) || (e.el instanceof Element && e.el.contains(a))) go();
+    }, 0);
+  });
+  window.addEventListener('hashchange', away);
+  stopWaiting = stop;
+  if (viewEl() || !isSearchUrl(location.hash)) navigate('#/search');
 }
 
 /* ------------------------------------------------------------------ the '?' overlay */

@@ -6,8 +6,10 @@ Browser-side code for features: `web/features/<name>.js`, where `<name>` matches
 - `GET /api/web-modules` returns `{"modules": ["/features/<name>.js", ...]}`: the `.js` files directly in this folder,
   sorted. Subfolders, dotfiles and non-`.js` files are not listed (a module can still import them).
 - A module is left out when `BLAST_FEATURES` is set and does not name it, or when its backend feature failed to load.
-- The app imports each module once at startup, before it renders the first page. A module that throws (or takes more
-  than 10 s) is rolled back and named in a dismissible banner; the rest of the app keeps working.
+- The app imports every module once at startup, all at once, and renders the page the URL names once they have
+  settled (a page reached by a link during startup can show earlier, with what is registered by then). A module that
+  throws, or is still loading after 10 s with nothing arriving, is rolled back and named in a dismissible banner; the
+  rest of the app keeps working. When two modules register the same id, the one earlier in the load order keeps it.
 
 A module imports `../lib.js` and registers at its top level:
 

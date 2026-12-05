@@ -151,6 +151,217 @@ test('the module loader: late registrations of a timed-out module are refused, a
   assert.ok(!lib.views().some((v: { id: string }) => v.id === 'latecomer'));
 });
 
+test('modules loading in parallel: ties in a registry sort by the load order, not by which module happened to run first', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blast-web-'));
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type": "module"}');
+  fs.mkdirSync(path.join(dir, 'features'));
+  const libUrl = JSON.stringify(webUrl('lib.js'));
+  for (const name of ['alpha', 'zeta'])
+    fs.writeFileSync(
+      path.join(dir, 'features', `${name}.js`),
+      `import { registerNavBadge, registerResultColumn } from ${libUrl};
+       registerResultColumn({ id: '${name}:col', title: '${name}', order: 77, render: () => '' });
+       registerNavBadge({ id: '${name}:badge', viewId: 'search', poll: async () => 0 });`,
+    );
+  const url = (f: string) => pathToFileURL(path.join(dir, 'features', f)).href;
+  lib.loader.order(['feature:alpha', 'feature:zeta']);
+  try {
+    await import(url('zeta.js')); // its file arrived first
+    await import(url('alpha.js'));
+    const ids = (items: { id: string }[], end: string) => items.map((x) => x.id).filter((id) => id.endsWith(end));
+    assert.deepEqual(ids(lib.resultColumns(), ':col'), ['alpha:col', 'zeta:col'], 'equal order: the load order decides');
+    assert.deepEqual(ids(lib.navBadges(), ':badge'), ['alpha:badge', 'zeta:badge'], 'nav badges too');
+    assert.equal(lib.ownerOf(lib.navBadges().find((b: { id: string }) => b.id === 'zeta:badge')), 'feature:zeta');
+  } finally {
+    lib.loader.order([]);
+  }
+});
+
+test('index.html preloads what app.js loads first (lib.js and the core modules), so they download alongside app.js', () => {
+  const html = fs.readFileSync(path.join(REPO, 'web', 'index.html'), 'utf8');
+  const preloads = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)" \/>/g)].map((m) => m[1]).sort();
+  const app = fs.readFileSync(path.join(REPO, 'web', 'app.js'), 'utf8');
+  const statics = [...app.matchAll(/^(?:import\s[^;]*?|\})\s*from '\.\/([^']+)';$/gm)].map((m) => `/${m[1]}`);
+  const core = JSON.parse(app.match(/^const CORE_MODULES = (\[[^\]]*\]);$/m)![1].replace(/'/g, '"')).map((p: string) => p.replace(/^\.\//, '/'));
+  assert.ok(statics.includes('/lib.js') && core.length >= 5, 'found what app.js loads');
+  assert.deepEqual(preloads, [...statics, ...core].sort());
+});
+
+// The feature modules' deadline. They download together, so over a slow link the last one may need far more than 10 s
+// from the start: a module fails only once nothing has arrived for 10 s, or at the overall limit.
+const flushAll = () => new Promise((r) => setImmediate(r));
+const track = (p: Promise<unknown>) => {
+  const s: { state: 'pending' | 'ok' | 'failed'; value?: any } = { state: 'pending' };
+  p.then(
+    (v) => Object.assign(s, { state: 'ok', value: v }),
+    (e) => Object.assign(s, { state: 'failed', value: e }),
+  );
+  return s;
+};
+const later = () => {
+  let resolve!: (v: unknown) => void;
+  const p = new Promise((r) => (resolve = r));
+  return { p, resolve };
+};
+
+test('loadDeadline: modules that keep arriving over a slow link all load; a stalled one fails 10 s after the last arrival', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = lib.loadDeadline({ idleMs: 10_000, maxMs: 110_000 });
+  const [a, b, c] = [later(), later(), later()];
+  const [sa, sb, sc] = [track(d.guard(a.p)), track(d.guard(b.p)), track(d.guard(c.p))];
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(9_000);
+    d.progress(); // a file arrived
+  }
+  await flushAll();
+  assert.deepEqual([sa.state, sb.state, sc.state], ['pending', 'pending', 'pending'], '36 s after the start, files still arriving');
+  a.resolve('A');
+  await flushAll();
+  assert.deepEqual([sa.state, sa.value], ['ok', 'A']);
+  t.mock.timers.tick(9_999); // a module settling is progress too
+  b.resolve('B');
+  await flushAll();
+  assert.deepEqual([sb.state, sb.value], ['ok', 'B']);
+  t.mock.timers.tick(9_999); // c has stalled: nothing arrives any more
+  await flushAll();
+  assert.equal(sc.state, 'pending');
+  t.mock.timers.tick(1);
+  await flushAll();
+  assert.equal(sc.state, 'failed');
+  assert.match(sc.value.message, /^did not finish loading: nothing arrived for 10 s$/);
+  d.stop();
+});
+
+test('loadDeadline: never longer than maxMs while files keep arriving; a load error passes through; stop() ends it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = lib.loadDeadline({ idleMs: 10_000, maxMs: 30_000 });
+  const stuck = track(d.guard(new Promise(() => {})));
+  const broken = track(d.guard(Promise.reject(new Error('404 Not Found'))));
+  await flushAll();
+  assert.deepEqual([broken.state, broken.value.message], ['failed', '404 Not Found'], 'the import error itself, not the deadline');
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(5_000);
+    d.progress();
+  }
+  await flushAll();
+  assert.equal(stuck.state, 'pending', '25 s');
+  t.mock.timers.tick(5_000);
+  await flushAll();
+  assert.deepEqual([stuck.state, stuck.value.message], ['failed', 'did not finish loading within 30 s']);
+  d.progress(); // after the end: ignored
+  d.stop();
+
+  const d2 = lib.loadDeadline({ idleMs: 10_000, maxMs: 30_000 });
+  const waiting = track(d2.guard(new Promise(() => {})));
+  d2.stop();
+  d2.progress();
+  t.mock.timers.tick(60_000);
+  await flushAll();
+  assert.equal(waiting.state, 'pending', 'stopped: its timers are cleared and nothing runs out any more');
+});
+
+test('loadDeadline: a link that goes quiet costs one module per 10 s, not all of them; the rest load once files arrive again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = lib.loadDeadline({ idleMs: 10_000, maxMs: 110_000 });
+  const [a, b, c] = [later(), later(), later()];
+  const [sa, sb, sc] = [track(d.guard(a.p)), track(d.guard(b.p)), track(d.guard(c.p))];
+  t.mock.timers.tick(10_000);
+  await flushAll();
+  assert.deepEqual([sa.state, sb.state, sc.state], ['failed', 'pending', 'pending'], 'after 10 s of quiet, only the first one waiting fails');
+  assert.match(sa.value.message, /^did not finish loading: nothing arrived for 10 s$/);
+  t.mock.timers.tick(9_999);
+  await flushAll();
+  assert.equal(sb.state, 'pending', 'the next one gets 10 s of its own');
+  t.mock.timers.tick(1);
+  await flushAll();
+  assert.deepEqual([sb.state, sc.state], ['failed', 'pending']);
+  t.mock.timers.tick(5_000);
+  d.progress(); // files arrive again
+  t.mock.timers.tick(9_000);
+  c.resolve('C');
+  await flushAll();
+  assert.deepEqual([sc.state, sc.value], ['ok', 'C']);
+  a.resolve('late'); // a module that failed and then arrives anyway: the deadline answered for it already
+  await flushAll();
+  assert.equal(sa.state, 'failed');
+  d.stop();
+});
+
+test('two modules register the same id: at the end of startup the one earlier in the load order keeps it, as if they had loaded one by one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blast-web-'));
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type": "module"}');
+  fs.mkdirSync(path.join(dir, 'features'));
+  const libUrl = JSON.stringify(webUrl('lib.js'));
+  const col = (id: string) => `registerResultColumn({ id: '${id}', title: '${id}', render: () => '' });`;
+  const badge = (id: string) => `registerRowBadge({ id: '${id}', render: () => '' });`;
+  const write = (name: string, body: string) =>
+    fs.writeFileSync(path.join(dir, 'features', `${name}.js`), `import { registerResultColumn, registerRowBadge } from ${libUrl};\n${body}`);
+  write('b-late', `${col('dupe:col')} ${badge('b:badge')}
+    await new Promise((r) => (globalThis.__lateGate = r));
+    ${col('b:again')}`);
+  write('a-early', col('dupe:col'));
+  write('c-chain', badge('b:badge')); // its only clash is with b-late, which loses its own
+  write('d-taker', col('taker:col'));
+  write('e-poser', col('rank')); // a core column (views/search.js, imported above)
+  write('f-after', `export const again = () => ${col('dupe:col')}`);
+  write('g-first', `${col('shared:col')} ${col('rank')}`); // takes an id, then fails
+  write('h-second', col('shared:col'));
+  const url = (f: string) => pathToFileURL(path.join(dir, 'features', f)).href;
+  const g = globalThis as { __lateGate?: () => void };
+  const holder = (id: string, list: { id: string }[] = lib.resultColumns()) => list.filter((c) => c.id === id).map((c) => lib.ownerOf(c));
+  const names = ['a-early', 'b-late', 'c-chain', 'd-taker', 'e-poser', 'f-after', 'g-first', 'h-second'];
+  lib.loader.order(names.map((n) => `feature:${n}`));
+  lib.loader.end(); // startup again, so this file registers as the core (an earlier test ended it)
+  try {
+    // The later module's file arrived first and registered the id; then the earlier one registers it too.
+    const late = import(url('b-late.js'));
+    late.catch(() => undefined); // checked below
+    while (!g.__lateGate) await new Promise((r) => setTimeout(r, 5));
+    await import(url('c-chain.js'));
+    assert.deepEqual(holder('b:badge', lib.rowBadges()), ['feature:b-late'], 'both kept for now: the earlier one is listed');
+    await import(url('a-early.js'));
+    assert.deepEqual(holder('dupe:col'), ['feature:a-early'], 'listed once: the earlier module');
+    g.__lateGate!();
+    await late; // nothing is decided before the end of startup, so its own code runs to the end
+    // The core loads before every feature: an id a feature registered first goes to the core.
+    await import(url('d-taker.js'));
+    lib.registerResultColumn({ id: 'taker:col', title: 'Core column', render: () => '' }); // this file: the core
+    assert.deepEqual(holder('taker:col'), ['core']);
+    // A feature registering an id the core holds fails at once.
+    await assert.rejects(import(url('e-poser.js')), /^Error: web registry: duplicate result column "rank" \(already registered by core\)$/);
+    const fAfter = await import(url('f-after.js'));
+    // The earlier module of a pair takes the id and then fails (app.js rolls it back): the later one keeps it.
+    await import(url('h-second.js'));
+    await assert.rejects(import(url('g-first.js')), /already registered by core/);
+    lib.loader.disable('feature:g-first');
+
+    lib.loader.done(); // the end of startup
+    assert.deepEqual(holder('dupe:col'), ['feature:a-early']);
+    assert.deepEqual(lib.loader.displaced('feature:b-late'), {
+      error: 'web registry: duplicate result column "dupe:col" (also registered by feature:a-early, which loads first)',
+      removed: 3,
+    });
+    assert.ok(!lib.resultColumns().some((c: { id: string }) => c.id === 'b:again'), 'everything the later module registered is gone');
+    assert.deepEqual(holder('b:badge', lib.rowBadges()), ['feature:c-chain'], 'b-late lost its own clash first, so this is no duplicate');
+    assert.equal(lib.loader.displaced('feature:c-chain'), null);
+    assert.equal(lib.loader.displaced('feature:a-early'), null);
+    assert.equal(lib.loader.displaced('feature:d-taker')?.removed, 1);
+    assert.deepEqual(holder('taker:col'), ['core']);
+    assert.deepEqual(holder('shared:col'), ['feature:h-second'], 'whichever file came first');
+    assert.equal(lib.loader.displaced('feature:h-second'), null);
+    // After startup a duplicate fails at once, in the module's own code, and rolls nothing back.
+    assert.throws(() => fAfter.again(), /^Error: web registry: duplicate result column "dupe:col" \(already registered by feature:a-early\)$/);
+    assert.deepEqual(holder('dupe:col'), ['feature:a-early']);
+    assert.equal(lib.loader.displaced('feature:a-early'), null);
+  } finally {
+    for (const n of names) lib.loader.disable(`feature:${n}`);
+    lib.loader.order([]);
+    lib.loader.done();
+  }
+});
+
 test("api(): onHeaders gets a successful answer's response headers (a text answer resolves as a string); an error answer never calls it", async () => {
   const realFetch = globalThis.fetch;
   let answer = () => new Response('');

@@ -711,8 +711,8 @@ registerJob({
 | Method and path | What | Notes |
 |---|---|---|
 | `GET /api/health` | `{ok, authRequired}` | never needs a token |
-| `GET /api/stats` | index coverage; top level is Ethereum, `byChain` every chain (with `byStatus` and `proxies`) | |
-| `GET /api/chains` | chain registry with index counts, `byStatus` (rows per status: queued, fetched, unverified, clone, nocode, error), `proxies` and discovery status: `blockscout` (the route Blockscout discovery takes right now, no network) and `sourcify` (`{supported, enabled, blocked, newestMark, resumeAfter, backfill, pending}`: whether Sourcify's keyless listing serves the chain and is on, why a listing page would be refused right now or null, discovery's cursors, contracts waiting for a Sourcify check) | |
+| `GET /api/stats` | index coverage; top level is Ethereum, `byChain` every chain (with `byStatus` and `proxies`) | counts are kept while the index is unchanged; while it changes, a large index is counted again at most about every 20 s (a small one at once) |
+| `GET /api/chains` | chain registry with index counts, `byStatus` (rows per status: queued, fetched, unverified, clone, nocode, error), `proxies` and discovery status: `blockscout` (the route Blockscout discovery takes right now, no network) and `sourcify` (`{supported, enabled, blocked, newestMark, resumeAfter, backfill, pending}`: whether Sourcify's keyless listing serves the chain and is on, why a listing page would be refused right now or null, discovery's cursors, contracts waiting for a Sourcify check) | counts are kept while the index is unchanged; while it changes, a large index is counted again at most about every 20 s (a small one at once) |
 | `GET /api/presets` | ready-made bug signatures | |
 | `POST /api/query` | run a query (body: `Query`, registered condition fields, and the request options `allowPartial` and `progressId`) | 60/min per client; not a write; see below |
 | `GET /api/query/progress/<progressId>` | where a running query sent with that `progressId` (8-64 of `A-Za-z0-9_-`) is: `{running: true, stage: matching\|valuing\|adapters\|enriching, chainId?, done?, total?, startedAt, updatedAt}` (`valuing` starts with `done: 0` of the `total` that need a fresh value, before any RPC call, and moves every 50 addresses), or `{running: false}` before it started and once it finished | only the client that sent it; 120/min |
@@ -1048,20 +1048,34 @@ web/
 
 ### How the app loads a module
 
-1. `app.js` fetches `/api/health`, `/api/chains`, `/api/web-modules` and `/api/features` in parallel and puts them in the
-   store (`health`, `chains`, `features`).
-2. It imports the core modules (`views/*.js`, `drawer/contract.js`), which register through the same registries.
-3. It imports each listed feature module, in the listed (sorted) order, **one at a time**. A registration is attributed
-   to the feature module its call comes from (the innermost `/features/<name>.js` or `/features/<name>/…` frame of the
-   call stack), else to the module loading at that moment, so `feature:<name>` owns everything its own code registers.
-   The files are preloaded in parallel first (`modulepreload`), so loading one at a time costs no extra round trips.
-4. A module that throws, fails to download, or has not finished after 10 s is **rolled back**: everything it registered is
-   removed and its later registrations are refused (they throw inside its own code, even while another module loads);
-   whatever still got in is removed again when its import settles. A dismissible banner names it and the error, and the
-   rest of the app works. The outcome of every module is in `store.get('modules')` and on the About page. Once every
-   module has loaded, a registration that no feature module's code makes is refused (it throws).
-5. Then the nav is built, nav badges start polling and the current URL is rendered, so a deep link to a feature's view
-   (`#/watchlist`) works on the first page load.
+1. `index.html` preloads `lib.js` and the core modules (`views/*.js`, `drawer/contract.js`), so they download alongside
+   `app.js` instead of after it (a test keeps that list equal to what `app.js` loads first).
+2. `app.js` imports the core modules, which register through the same registries, and at the same time fetches
+   `/api/web-modules` and imports **every listed feature module at once**, while `/api/health`, `/api/chains` and
+   `/api/features` are on their way (they go in the store as `health`, `chains`, `features`). No module waits for those
+   answers: a module reads the store when it renders, never while its top-level code runs.
+3. Feature modules download in parallel, each with its own helpers and styles, and run as they arrive. A registration
+   is attributed to the feature module its call comes from (the innermost `/features/<name>.js` or `/features/<name>/…`
+   frame of the call stack), else to the core, so `feature:<name>` owns everything its own code registers. Ties in a
+   registry (an equal `order`, and nav badges) sort by owner: the core first, then the feature modules in the listed
+   (sorted) order, so the result never depends on which file arrived first.
+4. A module that throws or fails to download is **rolled back**, and so is one still loading when the link goes quiet.
+   No module fails while files keep arriving (the modules share the link, so on a slow one the last of them may need far
+   more than 10 s); once nothing has arrived for 10 s, the first module in the listed order still loading fails, and one
+   more after each further quiet 10 s, as when modules loaded one by one; at 10 s per module from the start, every module
+   still loading fails. Rolled back: everything it registered is removed and its later registrations are refused (they
+   throw inside its own code, even while another module loads); whatever still got in is removed again when its import
+   settles. A dismissible banner names it and the error, and the rest of the app works. The outcome of every module is
+   in `store.get('modules')` and on the About page. Once every module has loaded, a registration that no feature
+   module's code makes is refused (it throws).
+5. Once every module has settled and the first answers are in, duplicate ids are settled (see the rules below), the nav
+   is complete, nav badges start polling and the current URL is rendered, so a deep link to a feature's view
+   (`#/watchlist`) works on the first page load. A page already on screen stays as it is unless the registry now lists
+   another registration for its view, or none (its module was rolled back). A link followed or a shortcut used during
+   startup shows its page as soon as the first answers are in and its view is registered (the core views register
+   first): the page has the chain list and the features, but not what a module still loading adds later (a search
+   field, a column). A contract URL, an in-page anchor or a view not registered yet waits for the end of startup; a
+   contract drawer opened from a page during startup is drawn again then, with every section.
 
 `GET /api/web-modules` lists the `.js` files directly in `web/features/` (no subfolders, dotfiles or other extensions). A
 module is left out when `BLAST_FEATURES` is set and does not name it, or when the backend feature with the same name
@@ -1074,7 +1088,10 @@ failed to load. A module may import its own helpers from a subfolder (`./watchli
   or timed out, and it lands after the app has built its nav and views: register up front.
 - **Import only `../lib.js`** (and your own files). `app.js`, the core views and other features' modules are not API.
 - **Name ids after your feature**: `watchlist:badge`, `alerts:notify`. View ids are URL segments: lower-case letters,
-  digits and `-` (`watchlist`). `contract` and the core view ids are taken. Duplicate ids throw, which fails your module.
+  digits and `-` (`watchlist`). `contract` and the core view ids are taken. Ids are unique. An id the core holds fails
+  at once. When two feature modules register the same id, both are kept until every module has settled (the
+  registries list the earlier one); then, as if the modules had loaded one by one, the one earlier in the listed order
+  keeps it and the other is rolled back, whichever registered first. After startup a duplicate fails at once.
 - **Escape everything.** Build markup with ``html`…` `` (every interpolated value is escaped unless it is itself an
   ``html`…` `` fragment) and insert it with `setHTML(el, fragment)`. Use `raw()` only on constant markup you wrote.
   Quote every attribute. Put untrusted URLs in `href` only through `safeUrl()`, `contactHtml()` or `explorerUrl()`.

@@ -22,6 +22,7 @@ import {
   icon,
   isAddr,
   isBusy,
+  loadDeadline,
   loader,
   NAV_GROUPS,
   navBadges,
@@ -42,6 +43,7 @@ import {
 const DEFAULT_VIEW = 'search';
 const CORE_MODULES = ['./drawer/contract.js', './views/search.js', './views/index.js', './views/replays.js', './views/about.js'];
 const MODULE_PATH = /^\/features\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.js$/;
+// Feature modules still loading fail one by one, one per this long with nothing arriving (see loadFeatureModules).
 const MODULE_TIMEOUT_MS = 10_000;
 
 /* ------------------------------------------------------------------ routing */
@@ -63,6 +65,9 @@ const R = {
   /** The drawer being closed with Back was opened over the view still rendered (so Back lands on that view's entry). */
   closingOwnView: false,
   returnFocus: null,
+  /** A route changed (a link, a shortcut, Back) before any view rendered: the first render is then a navigation, which
+   * moves focus to the page, not a page load. */
+  navigated: false,
 };
 
 const safeDecode = (s) => {
@@ -98,12 +103,32 @@ function focusAnchor(h) {
   return true;
 }
 
-/** Closes the menu below 1100 px (set by wireMenu): the router calls it before every render, so the page it renders
+/** Closes the menu below 1100 px (set by wireMenu): the router calls it on every route change, so the page it renders
  * is never inert under a menu that closes later, and focus can land on it. */
 let closeMenu = () => {};
 
+/** A route change: a link, a shortcut, Back or Forward. */
 function handleLocation() {
   closeMenu();
+  if (!R.view) R.navigated = true;
+  showLocation();
+}
+
+/**
+ * Before startup is over, only a view already registered renders, once the first answers (the chain list, the
+ * features) are in the store: the modules load while those answers are on their way, so a nav link or a shortcut can
+ * change the URL before a view has its data. A contract, an in-page anchor or a view not in yet waits for boot, which
+ * renders the URL as it is then.
+ */
+function rendersEarly(hash) {
+  if (isAnchor(hash)) return false;
+  const { id } = parseHash(hash);
+  return id !== 'contract' && views().some((v) => v.id === id);
+}
+
+/** Render what the URL names (unless it is on screen already). */
+function showLocation() {
+  if (!booted && !(answered && rendersEarly(location.hash))) return;
   if (isAnchor(location.hash)) {
     // An in-page anchor reached by URL: keep the page as it is (render the default view on a fresh load), restore the
     // route in the address bar, and move focus to the target.
@@ -134,8 +159,8 @@ function handleLocation() {
       return;
     }
   }
-  if (R.view && routeKey(r) === R.view.key) return;
-  renderView(r, { initial: !R.view });
+  if (R.view && routeKey(r) === R.view.key && R.view.def === views().find((v) => v.id === r.id)) return;
+  renderView(r, { initial: !R.view && !R.navigated });
 }
 
 async function renderView(r, { initial = false } = {}) {
@@ -143,7 +168,10 @@ async function renderView(r, { initial = false } = {}) {
   const prev = R.cleanup;
   R.cleanup = null;
   if (typeof prev === 'function') guard('view cleanup', prev);
-  R.view = { ...r, key: routeKey(r), token: `${PAGE}:${token}` };
+  // The registration rendered (undefined: Page not found): the end of startup renders the page again if the registry
+  // now lists another one for this id, or none (its module was rolled back).
+  const def = views().find((v) => v.id === r.id);
+  R.view = { ...r, key: routeKey(r), token: `${PAGE}:${token}`, def };
   R.viewHash = r.hash;
   setActiveNav(r.id);
 
@@ -157,7 +185,7 @@ async function renderView(r, { initial = false } = {}) {
     main.focus({ preventScroll: true });
   }
 
-  const view = views().find((v) => v.id === r.id);
+  const view = def;
   if (!view) {
     document.title = 'Not found · Blast Radius';
     setHTML(
@@ -187,7 +215,7 @@ async function renderView(r, { initial = false } = {}) {
 function replaceRoute(hash) {
   const r = parseHash(hash);
   if (R.view && r.id === R.view.id) {
-    R.view = { ...r, key: routeKey(r), token: R.view.token };
+    R.view = { ...r, key: routeKey(r), token: R.view.token, def: R.view.def };
     R.viewHash = r.hash;
   }
   if (!R.drawer) history.replaceState(history.state, '', r.hash);
@@ -196,9 +224,16 @@ function replaceRoute(hash) {
 /**
  * Whether going to `r` should replace the current history entry instead of adding one: the bare route of the view on
  * screen (the Search nav link or the logo while results show). The view rewrites its URL right away (the search puts
- * its share link back), so a pushed entry would be a duplicate that makes the next Back seem to do nothing.
+ * its share link back), so a pushed entry would be a duplicate that makes the next Back seem to do nothing. Before the
+ * first render, the URL's view is the one about to show, but only its bare route counts: a fresh page has no results to
+ * put a share link back from, so going from a share link to the bare route is a new page (Back returns to the link).
  */
-const replacesEntry = (r) => !R.drawer && !!R.view && r.id === R.view.id && !r.rest.length && !r.query.toString() && location.hash !== r.hash;
+function replacesEntry(r) {
+  if (R.drawer || r.rest.length || r.query.toString() || location.hash === r.hash) return false;
+  if (R.view) return r.id === R.view.id;
+  const now = parseHash(location.hash);
+  return r.id === now.id && !now.rest.length && !now.query.toString();
+}
 
 function navigate(hash) {
   const r = parseHash(hash);
@@ -223,6 +258,12 @@ function setActiveNav(id) {
 
 /** The nav: the views that have a nav link, in the sections of NAV_GROUPS (a labelled list each), with their icons. */
 function buildNav() {
+  // Modules register while the user may already be in the nav (the menu open, a link focused): the focused link hands
+  // focus to its new self, and stays in view if it was (links added above it can push it out of the menu's view). A
+  // link the user scrolled away from (a wheel or a finger through the open menu) leaves the menu where they put it.
+  const prev = document.activeElement?.closest?.('#nav a[data-nav]') ?? null;
+  const focused = prev?.dataset.nav ?? null;
+  const shown = !!prev && inNavView(prev);
   const items = views().filter((v) => v.nav !== false);
   const groups = NAV_GROUPS.map((g) => ({ ...g, items: items.filter((v) => v.group === g.id) })).filter((g) => g.items.length);
   const link = (v) =>
@@ -237,6 +278,20 @@ function buildNav() {
   );
   setActiveNav(R.view?.id);
   for (const b of navBadges()) paintBadge(b);
+  const again = focused && $(`#nav a[data-nav="${focused}"]`);
+  if (again) {
+    again.focus({ preventScroll: true });
+    if (shown) again.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+/** Whether a nav link shows in full: in the open menu's panel below 1100 px, in the sidebar's list from 1100 px. */
+function inNavView(a) {
+  const r = a.getBoundingClientRect();
+  return [$('#sidenav'), $('#nav')].every((box) => {
+    const b = box?.getBoundingClientRect();
+    return !b || (r.top >= b.top - 1 && r.bottom <= b.bottom + 1);
+  });
 }
 
 /**
@@ -254,8 +309,12 @@ function wireMenu() {
   const set = (open, { focus = true } = {}) => {
     if (open === isOpen()) return;
     // The scroll lock takes away a classic (always-shown) page scrollbar: style.css gives its width back, so nothing
-    // moves. Measured here, while the scrollbar is still there.
-    document.documentElement.style.setProperty('--lock-gap', open ? `${window.innerWidth - document.documentElement.clientWidth}px` : '0px');
+    // moves. Measured here, while the scrollbar is still there; never below 0 (pinch-zoomed, Safari on iOS gives
+    // innerWidth as the zoomed visual viewport's width).
+    document.documentElement.style.setProperty(
+      '--lock-gap',
+      open ? `${Math.max(0, window.innerWidth - document.documentElement.clientWidth)}px` : '0px',
+    );
     document.body.classList.toggle('menu-open', open);
     btn.setAttribute('aria-expanded', String(open));
     for (const el of [$('.skip'), $('#banners'), $('#app')]) if (el) el.inert = open || document.body.classList.contains('drawer-open');
@@ -433,6 +492,8 @@ function resolveChain(part) {
 function showDrawerUI() {
   const d = drawerEl();
   if (!d.hidden) return;
+  // Both are modal: a contract opened while the menu is open (a deep link rendered at the end of startup) takes over.
+  closeMenu();
   R.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $('#scrim').hidden = false;
   d.hidden = false;
@@ -643,9 +704,18 @@ function focusables(root) {
 
 /* ------------------------------------------------------------------ feature modules */
 
-function withTimeout(p, ms, message) {
-  let t;
-  return Promise.race([p, new Promise((_, reject) => (t = setTimeout(() => reject(new Error(message)), ms)))]).finally(() => clearTimeout(t));
+/** Calls onArrival whenever a file of the app (a script, a style sheet, an API answer) finishes downloading; returns the
+ * function that stops it. Without Resource Timing it does nothing, and a module settling is the only sign of progress. */
+function watchArrivals(onArrival) {
+  try {
+    const observer = new PerformanceObserver((list) => {
+      if (list.getEntries().some((e) => new URL(e.name, location.href).origin === location.origin)) onArrival();
+    });
+    observer.observe({ type: 'resource' });
+    return () => observer.disconnect();
+  } catch {
+    return () => {};
+  }
 }
 
 async function loadCoreModules() {
@@ -660,41 +730,61 @@ async function loadCoreModules() {
     );
 }
 
+/**
+ * Imports every listed feature module at once: each downloads with its helpers and styles in parallel with the others
+ * and runs as soon as it has arrived. A registration belongs to the module in its call stack, and the registries order
+ * ties by this list (loader.order), so nothing depends on which file arrives first. No module fails while files keep
+ * arriving: on a slow link the modules share it, and the last of them may need far more than 10 s. Once nothing has
+ * arrived for 10 s, the first module in this list still loading fails, and one more after each further quiet 10 s, as
+ * when they loaded one by one (lib.js loadDeadline); at 10 s per module from the start, the most the one-by-one loading
+ * could take, every module still loading fails.
+ */
 async function loadFeatureModules(list) {
   const paths = (Array.isArray(list) ? list : []).filter((p) => typeof p === 'string' && MODULE_PATH.test(p));
-  for (const p of paths) {
-    const link = document.createElement('link');
-    link.rel = 'modulepreload';
-    link.href = p;
-    document.head.append(link);
-  }
-  const report = [];
-  for (const p of paths) {
-    const name = p.slice('/features/'.length, -3);
-    const owner = `feature:${name}`;
-    const t0 = performance.now();
-    loader.begin(owner);
-    const imported = import(p);
-    try {
-      await withTimeout(imported, MODULE_TIMEOUT_MS, `did not finish loading within ${MODULE_TIMEOUT_MS / 1000} s`);
-      report.push({ name, path: p, ok: true, ms: Math.round(performance.now() - t0), registered: loader.count(owner) });
-    } catch (e) {
-      const removed = loader.disable(owner);
-      report.push({ name, path: p, ok: false, error: String(e?.message ?? e).slice(0, 300), removed });
-      console.error(`Blast Radius: feature module ${p} failed to load and was skipped:`, e);
-      // A module that timed out keeps running: whatever it still manages to register is refused (it is disabled, and
-      // registrations are attributed by the module in the call stack), and anything that slipped in is removed when
-      // its import finally settles.
-      const sweep = () => loader.disable(owner);
-      imported.then(sweep, sweep);
-    } finally {
-      loader.end();
-    }
-  }
-  // Startup is over: from now on a registration that no feature module's code makes is refused.
-  loader.done();
-  store.set('modules', report);
-  const failed = report.filter((m) => !m.ok);
+  const ownerOfPath = (p) => `feature:${p.slice('/features/'.length, -3)}`;
+  loader.order(paths.map(ownerOfPath));
+  const deadline = loadDeadline({ idleMs: MODULE_TIMEOUT_MS, maxMs: MODULE_TIMEOUT_MS * Math.max(1, paths.length) });
+  const unwatch = watchArrivals(deadline.progress);
+  const report = await Promise.all(
+    paths.map(async (p) => {
+      const name = p.slice('/features/'.length, -3);
+      const owner = ownerOfPath(p);
+      const t0 = performance.now();
+      const imported = import(p);
+      try {
+        await deadline.guard(imported);
+        return { name, path: p, ok: true, ms: Math.round(performance.now() - t0), registered: loader.count(owner) };
+      } catch (e) {
+        const removed = loader.disable(owner);
+        console.error(`Blast Radius: feature module ${p} failed to load and was skipped:`, e);
+        // A module that timed out keeps running: whatever it still manages to register is refused (it is disabled, and
+        // registrations are attributed by the module in the call stack), and anything that slipped in is removed when
+        // its import finally settles.
+        const sweep = () => loader.disable(owner);
+        imported.then(sweep, sweep);
+        return { name, path: p, ok: false, error: String(e?.message ?? e).slice(0, 300), removed };
+      }
+    }),
+  );
+  deadline.stop();
+  unwatch();
+  return report;
+}
+
+/**
+ * The feature modules' outcome, once every module (the core included) has settled: in the store, and failures named
+ * in a banner. A module that loaded can still have been rolled back since: a module earlier in the load order
+ * registered one of its ids (lib.js add), the core included.
+ */
+function reportModules(report) {
+  const final = (report ?? []).map((m) => {
+    const lost = loader.displaced(`feature:${m.name}`);
+    if (!lost) return m;
+    console.error(`Blast Radius: feature module ${m.path} was rolled back: ${lost.error}`);
+    return { name: m.name, path: m.path, ok: false, error: lost.error.slice(0, 300), removed: lost.removed };
+  });
+  store.set('modules', final);
+  const failed = final.filter((m) => !m.ok);
   if (failed.length)
     showBanner(
       'modules',
@@ -816,25 +906,49 @@ function wireShell() {
 }
 
 let booted = false;
+/** The first answers (health, the chain list, the features) are in the store: a registered view can render. */
+let answered = false;
 
 async function boot() {
   wireShell();
   wireMenu();
   trackHeaderHeight();
-  const [health, chainList, modules, features] = await Promise.allSettled([api('/api/health'), api('/api/chains'), api('/api/web-modules'), api('/api/features')]);
+  // The modules download while the first answers are on their way: no module needs those answers while its top-level
+  // code runs (modules read the store when they render), and the module list is a quick answer of its own, so no
+  // module waits for a slow one (the chain list's index counts).
+  const modulesLoaded = Promise.all([
+    loadCoreModules(),
+    api('/api/web-modules').then(
+      (m) => loadFeatureModules(m?.modules),
+      () => loadFeatureModules([]),
+    ),
+  ]);
+  modulesLoaded.catch(() => {}); // a failure surfaces where it is awaited below, not as an unhandled rejection first
+  const [health, chainList, features] = await Promise.allSettled([api('/api/health'), api('/api/chains'), api('/api/features')]);
   if (health.status === 'fulfilled') store.set('health', health.value);
   store.set('chains', chainList.status === 'fulfilled' && Array.isArray(chainList.value) ? chainList.value : []);
   if (features.status === 'fulfilled') store.set('features', features.value);
   if (chainList.status === 'rejected' && chainList.reason?.status !== 401)
     showBanner('chains', html`Could not load the chain list: ${chainList.reason?.message ?? String(chainList.reason)}`, { kind: 'error' });
+  answered = true;
+  // A link followed or a shortcut used while the answers were on their way shows now, when its view is in.
+  if (R.navigated) showLocation();
 
-  await loadCoreModules();
-  await loadFeatureModules(modules.status === 'fulfilled' ? modules.value?.modules : []);
+  const [, report] = await modulesLoaded;
+  // Startup is over: duplicate ids are settled (as if the modules had loaded one by one), and from now on a
+  // registration that no feature module's code makes is refused.
+  loader.done();
+  reportModules(report);
   booted = true;
   buildNav();
   startNavBadges();
   every(15_000, refreshStats);
-  handleLocation();
+  // The URL as it is now, unless its view rendered already while the modules loaded and is still the registered one
+  // (the user may be reading it). No route changed here, so a menu the user opened meanwhile stays open. A drawer
+  // opened during startup is drawn again, with the sections of the modules that loaded since.
+  const early = R.drawer;
+  showLocation();
+  if (early && R.drawer === early) reloadDrawer();
 }
 
 boot().catch((e) => {

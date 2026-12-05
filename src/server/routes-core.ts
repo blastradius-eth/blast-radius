@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CHAINS, DEFAULT_CHAIN, chainIds, getChain, parseChain, parseChains } from '../chains.ts';
-import { getBlob, getContract, getCursor, stmt } from '../db/db.ts';
+import { changeKey, getBlob, getContract, getCursor, stmt } from '../db/db.ts';
+import { changeAwareMemo } from '../util/memo.ts';
 import { conditionFields, coverage, readCommitment, runQuery, toCsv, unknownQueryFields, type Query, type QueryProgress } from '../query/engine.ts';
 import { PRESETS } from '../query/presets.ts';
 import { CODE_FEATURES } from '../analyze/features.ts';
@@ -263,7 +264,7 @@ function blockscoutView(chainId: number) {
  * unfinished one continues; backfill: the lowest matchId backfill reached, or 'done'), and the contracts waiting for a
  * Sourcify check.
  */
-function sourcifyView(chainId: number) {
+function sourcifyView(chainId: number, pending: number) {
   const supported = sourcifySupports(chainId);
   const enabled = sourcifyEnabled();
   const state = supported ? sourcifyDiscoveryState(chainId) : { newestMark: null, resumeAfter: null, backfill: null };
@@ -274,8 +275,44 @@ function sourcifyView(chainId: number) {
     newestMark: state.newestMark,
     resumeAfter: state.resumeAfter,
     backfill: state.backfill,
-    pending: supported ? pendingSourcifyCount(chainId) : 0,
+    pending: supported ? pending : 0,
   };
+}
+
+/**
+ * The index's counts behind GET /api/chains and GET /api/stats: rows per chain by language and status, proxies,
+ * queued, waiting for a Sourcify check, and for Ethereum the scanned factories and the last fetch, plus the stored
+ * replays. Whole-table counts: on the public server's 2.4 GB index they take about a second, and they hold the event
+ * loop that long, so every other request (a page's scripts included) waits behind them. They are kept while the index
+ * is unchanged; while it changes (jobs write all the time) they are counted again at most about every 20 s (see
+ * changeAwareMemo), and never served stale when counting is cheap (a small index, the tests). Everything else in those
+ * answers (routes, budgets, cursors, switches) is read fresh on every request.
+ */
+const indexCounts = changeAwareMemo(
+  () => {
+    const ids = chainIds();
+    const chainId = DEFAULT_CHAIN;
+    return {
+      coverage: coverage(ids).byChain,
+      status: statusCounts(),
+      queued: new Map(ids.map((id) => [id, queued(id)])),
+      pendingSourcify: new Map(ids.map((id) => [id, pendingSourcifyCount(id)])),
+      factoriesScanned: (stmt('SELECT COUNT(*) n FROM factory_scans WHERE chain_id = ? AND children IS NOT NULL').get(chainId) as { n: number }).n,
+      lastFetchedAt: (stmt('SELECT MAX(fetched_at) t FROM contracts WHERE chain_id = ?').get(chainId) as { t: number | null }).t,
+      replays: listReplays(),
+    };
+  },
+  { key: changeKey },
+);
+
+/**
+ * An answer built from indexCounts(), with how long the last count of the index took (Server-Timing: counts;dur=MS).
+ * A kept answer comes back in a few ms, so its own time no longer shows how heavy the index has grown; the server's
+ * collection tick reads this instead to decide whether to pause its listing walks.
+ */
+function sendCounted(ctx: Ctx, body: unknown) {
+  const ms = indexCounts.lastMs();
+  ctx.send(200, body, undefined, ms === null ? {} : { 'server-timing': `counts;dur=${ms.toFixed(1)}` });
 }
 
 /**
@@ -285,45 +322,61 @@ function sourcifyView(chainId: number) {
  * now, and `sourcify` the keyless Sourcify listing's state (every chain Sourcify serves, every language).
  */
 export function chainsInfo() {
-  const cov = coverage(chainIds()).byChain;
-  const st = statusCounts();
-  return CHAINS.map((c) => ({
-    id: c.id,
-    key: c.key,
-    name: c.name,
-    short: c.short,
-    aliases: c.aliases,
-    explorer: c.explorer,
-    nativeSymbol: c.native.symbol,
-    etherscan: c.etherscan,
-    discovery: c.discovery,
-    blockscout: blockscoutView(c.id),
-    sourcify: sourcifyView(c.id),
-    discoveryProgress: discoveryState(c.id),
-    indexed: cov[String(c.id)]?.indexed ?? 0,
-    verified: cov[String(c.id)]?.verified ?? 0,
-    byLanguage: cov[String(c.id)]?.byLanguage ?? {},
-    queued: queued(c.id),
-    byStatus: st.get(c.id)?.byStatus ?? {},
-    proxies: st.get(c.id)?.proxies ?? 0,
-  }));
+  const counts = indexCounts();
+  return CHAINS.map((c) => {
+    const cov = counts.coverage[String(c.id)];
+    const st = counts.status.get(c.id);
+    return {
+      id: c.id,
+      key: c.key,
+      name: c.name,
+      short: c.short,
+      aliases: c.aliases,
+      explorer: c.explorer,
+      nativeSymbol: c.native.symbol,
+      etherscan: c.etherscan,
+      discovery: c.discovery,
+      blockscout: blockscoutView(c.id),
+      sourcify: sourcifyView(c.id, counts.pendingSourcify.get(c.id) ?? 0),
+      discoveryProgress: discoveryState(c.id),
+      indexed: cov?.indexed ?? 0,
+      verified: cov?.verified ?? 0,
+      byLanguage: { ...cov?.byLanguage },
+      queued: counts.queued.get(c.id) ?? 0,
+      byStatus: { ...st?.byStatus },
+      proxies: st?.proxies ?? 0,
+    };
+  });
 }
 
-/** Top-level fields describe Ethereum (what the current web app shows); byChain covers every chain. */
+/**
+ * Top-level fields describe Ethereum (what the current web app shows); byChain covers every chain. Ethereum's counts
+ * are its entries in the every-chain counts (the same rows, counted once for both answers).
+ */
 export function stats() {
   const chainId = DEFAULT_CHAIN;
-  const byStatus = Object.fromEntries((stmt('SELECT status, COUNT(*) n FROM contracts WHERE chain_id = ? GROUP BY status').all(chainId) as { status: string; n: number }[]).map((r) => [r.status, r.n]));
-  const proxies = (stmt('SELECT COUNT(*) n FROM contracts WHERE chain_id = ? AND implementation IS NOT NULL').get(chainId) as { n: number }).n;
-  const factories = (stmt('SELECT COUNT(*) n FROM factory_scans WHERE chain_id = ? AND children IS NOT NULL').get(chainId) as { n: number }).n;
-  const last = stmt('SELECT MAX(fetched_at) t FROM contracts WHERE chain_id = ?').get(chainId) as { t: number | null };
-  const { byChain: _, ...cov } = coverage([chainId]);
+  const counts = indexCounts();
+  const cov = counts.coverage[String(chainId)];
+  const st = counts.status.get(chainId);
   const byChain = Object.fromEntries(
     chainsInfo().map((c) => [
       String(c.id),
       { name: c.name, indexed: c.indexed, verified: c.verified, byLanguage: c.byLanguage, queued: c.queued, byStatus: c.byStatus, proxies: c.proxies, discovery: c.discoveryProgress },
     ]),
   );
-  return { chainId, ...cov, byStatus, proxies, factoriesScanned: factories, lastFetchedAt: last.t, discovery: discoveryState(chainId), replays: listReplays(), byChain };
+  return {
+    chainId,
+    indexed: cov?.indexed ?? 0,
+    verified: cov?.verified ?? 0,
+    byLanguage: { ...cov?.byLanguage },
+    byStatus: { ...st?.byStatus },
+    proxies: st?.proxies ?? 0,
+    factoriesScanned: counts.factoriesScanned,
+    lastFetchedAt: counts.lastFetchedAt,
+    discovery: discoveryState(chainId),
+    replays: counts.replays.slice(),
+    byChain,
+  };
 }
 
 function contractFile(chainId: number, addr: string, filePath: string): string {
@@ -442,8 +495,8 @@ const routeInfo = (r: ReturnType<typeof routes>[number]) => ({
 
 registerRoutes([
   { method: 'GET', path: /^\/api\/health$/, public: true, describe: 'Liveness (no auth needed)', handler: (ctx) => ctx.send(200, { ok: true, authRequired: ctx.server.authRequired }) },
-  { method: 'GET', path: /^\/api\/stats$/, describe: 'Index coverage (top level: Ethereum; byChain: every chain)', handler: (ctx) => ctx.send(200, stats()) },
-  { method: 'GET', path: /^\/api\/chains$/, describe: 'Chain registry with index counts', handler: (ctx) => ctx.send(200, chainsInfo()) },
+  { method: 'GET', path: /^\/api\/stats$/, describe: 'Index coverage (top level: Ethereum; byChain: every chain)', handler: (ctx) => sendCounted(ctx, stats()) },
+  { method: 'GET', path: /^\/api\/chains$/, describe: 'Chain registry with index counts', handler: (ctx) => sendCounted(ctx, chainsInfo()) },
   { method: 'GET', path: /^\/api\/presets$/, describe: 'Ready-made bug signatures', handler: (ctx) => ctx.send(200, PRESETS) },
   {
     method: 'POST',

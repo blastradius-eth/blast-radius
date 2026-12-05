@@ -1853,6 +1853,8 @@ function wireResults(host) {
       const v = t.value.trim() ? parseUsd(t.value) : 0;
       if (v === null) {
         t.setAttribute('aria-invalid', 'true');
+        // One more digit would make it a number ("$" or "2."): it is still being typed, say nothing yet.
+        if (parseUsd(`${t.value}0`) !== null) return;
         return announce('Min value not understood: use a number such as 10k or 2.5M.');
       }
       t.removeAttribute('aria-invalid');

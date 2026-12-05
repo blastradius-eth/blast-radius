@@ -878,6 +878,8 @@ table.clickable tr[data-href]:focus-visible { outline: 2px solid var(--accent); 
   #nav, .menu-open .sidenav { scrollbar-width: thin; } /* the scroll shadows are gradients, which forced colours drop */
   .conc .bar span, .conc .legend i, .progress .fill { forced-color-adjust: none; }
   .conc .bar .b1, .conc .legend .i1 { background: CanvasText; }
-  .conc .bar .b2, .conc .legend .i2, .progress .fill, .progress.indet .fill { background: Highlight; }
+  .conc .bar .b2, .conc .legend .i2, .progress .fill { background: Highlight; }
+  /* a bar with no total keeps moving stripes, so it never looks like a finished one */
+  .progress.indet .fill { background: repeating-linear-gradient(-45deg, Highlight 0 8px, Canvas 8px 16px) 0 0 / 200% 100%; }
   .conc .bar .b3, .conc .legend .i3 { background: GrayText; }
 }
