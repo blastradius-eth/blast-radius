@@ -899,7 +899,7 @@ test('web: the panel keeps the place in each view, writes ?code= to the address 
   assert.match(js, /<p class="err" role="alert">/, 'a failed load is read out');
   assert.match(js, /st\.views\[shown\.tab\] = \{\s*scrollTop/, 'the place of the view left');
   assert.match(js, /history\.replaceState\(history\.state, '', want\)/, 'the open view in the address bar, the app\'s state kept');
-  assert.match(js, /window\.addEventListener\('hashchange'/, 'a ?code= change for the contract on screen');
+  assert.match(js, /listen\(window, 'hashchange'/, 'a ?code= change for the contract on screen (a listener that stops with the module)');
   assert.match(js, /for \(const \[k, m\] of mounted\) if \(!m\.box\.isConnected\) mounted\.delete\(k\);/, 'detached panels are let go');
   assert.doesNotMatch(js, /BLAST_[A-Z_]+/, 'no server setting in what people read');
 });

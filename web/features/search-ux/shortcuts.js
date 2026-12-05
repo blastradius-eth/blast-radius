@@ -5,7 +5,7 @@
 // keyDecision() in logic.js. Every move is announced through an aria-live region, so the cursor works with a screen
 // reader too.
 
-import { $, $$, html, navigate, on, openContract, setHTML } from '../../lib.js';
+import { $, $$, html, listen, navigate, on, openContract, setHTML } from '../../lib.js';
 import { SHORTCUTS, createSequencer, keyDecision, rowText, shortcutKey } from './logic.js';
 import { suggestionsOpen } from './autocomplete.js';
 
@@ -173,6 +173,10 @@ function focusSearch() {
   // pressed, on the page the router focused, or where the search page put it while rendering: never out of the drawer,
   // the menu, or a field the user moved to meanwhile. Going to another page first (a link, Back) ends the wait.
   const from = document.activeElement;
+  // A nav link counts by its view: the nav keeps its links while modules add theirs, but should the one that had focus
+  // be replaced all the same, focus on the link that took its place is still focus left where the key was pressed.
+  const fromNav = from instanceof Element ? (from.closest('#nav a[data-nav]')?.dataset.nav ?? null) : null;
+  const onFromNav = (a) => fromNav !== null && a instanceof HTMLElement && a.matches('#nav a[data-nav]') && a.dataset.nav === fromNav;
   const stop = () => {
     off();
     window.removeEventListener('hashchange', away);
@@ -187,7 +191,7 @@ function focusSearch() {
     setTimeout(() => {
       if (drawerOpen() || modalOpen()) return;
       const a = document.activeElement;
-      if ([from, document.body, $('#app')].includes(a) || (e.el instanceof Element && e.el.contains(a))) go();
+      if ([from, document.body, $('#app')].includes(a) || onFromNav(a) || (e.el instanceof Element && e.el.contains(a))) go();
     }, 0);
   });
   window.addEventListener('hashchange', away);
@@ -325,8 +329,11 @@ function onKey(e) {
   act(action);
 }
 
-/** Wire the shortcuts once (module top level). */
+/**
+ * Wire the shortcuts once (module top level). Through listen(), like the module's on() listeners: should search-ux be
+ * rolled back, its keys stop working altogether instead of half ('/' would still go to Search, and no longer focus it).
+ */
 export function initShortcuts() {
-  document.addEventListener('keydown', onKey);
-  window.addEventListener('hashchange', () => seq.reset());
+  listen(document, 'keydown', onKey);
+  listen(window, 'hashchange', () => seq.reset());
 }

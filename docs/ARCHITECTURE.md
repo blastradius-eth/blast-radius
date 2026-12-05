@@ -100,6 +100,8 @@ src/
   db/migrations.ts       schema_migrations, runMigrations, addColumnIfMissing, the core migrations (section 5)
   server/server.ts       HTTP core: static files, middleware chain, route dispatch, JSON helpers, errors
   server/routes-core.ts  every core endpoint, registered like a feature's
+  server/index-counts.ts the index counts behind /api/chains and /api/stats; index-counts-worker.ts counts them in a
+                         worker thread through a read-only connection
   server/security.ts     core middleware (host check, origin check, auth, rate limits), sessions, /login, /logout
   server/body.ts         request body reading (size cap, JSON, the Content-Type rule)
   query/engine.ts        the query engine (conditions, expansion, valuation, ranking, commitment)
@@ -711,8 +713,8 @@ registerJob({
 | Method and path | What | Notes |
 |---|---|---|
 | `GET /api/health` | `{ok, authRequired}` | never needs a token |
-| `GET /api/stats` | index coverage; top level is Ethereum, `byChain` every chain (with `byStatus` and `proxies`) | counts are kept while the index is unchanged; while it changes, a large index is counted again at most about every 20 s (a small one at once) |
-| `GET /api/chains` | chain registry with index counts, `byStatus` (rows per status: queued, fetched, unverified, clone, nocode, error), `proxies` and discovery status: `blockscout` (the route Blockscout discovery takes right now, no network) and `sourcify` (`{supported, enabled, blocked, newestMark, resumeAfter, backfill, pending}`: whether Sourcify's keyless listing serves the chain and is on, why a listing page would be refused right now or null, discovery's cursors, contracts waiting for a Sourcify check) | counts are kept while the index is unchanged; while it changes, a large index is counted again at most about every 20 s (a small one at once) |
+| `GET /api/stats` | index coverage; top level is Ethereum, `byChain` every chain (with `byStatus` and `proxies`) | counts are kept while the index is unchanged; while it changes, a large index is counted again in a worker thread at most about every 20 s, and answers meanwhile use the counts kept until then (a small one is counted again at once); without callers the server starts that count itself once the kept counts are a minute old, so they are never much older after a quiet spell; for 5 minutes after the worker fails (logged), a due count is made on the server's thread instead, as before the worker; `Server-Timing: counts;dur=` says how long the last count took |
+| `GET /api/chains` | chain registry with index counts, `byStatus` (rows per status: queued, fetched, unverified, clone, nocode, error), `proxies` and discovery status: `blockscout` (the route Blockscout discovery takes right now, no network) and `sourcify` (`{supported, enabled, blocked, newestMark, resumeAfter, backfill, pending}`: whether Sourcify's keyless listing serves the chain and is on, why a listing page would be refused right now or null, discovery's cursors, contracts waiting for a Sourcify check) | counts are kept while the index is unchanged; while it changes, a large index is counted again in a worker thread at most about every 20 s, and answers meanwhile use the counts kept until then (a small one is counted again at once); without callers the server starts that count itself once the kept counts are a minute old, so they are never much older after a quiet spell; for 5 minutes after the worker fails (logged), a due count is made on the server's thread instead, as before the worker; `Server-Timing: counts;dur=` says how long the last count took |
 | `GET /api/presets` | ready-made bug signatures | |
 | `POST /api/query` | run a query (body: `Query`, registered condition fields, and the request options `allowPartial` and `progressId`) | 60/min per client; not a write; see below |
 | `GET /api/query/progress/<progressId>` | where a running query sent with that `progressId` (8-64 of `A-Za-z0-9_-`) is: `{running: true, stage: matching\|valuing\|adapters\|enriching, chainId?, done?, total?, startedAt, updatedAt}` (`valuing` starts with `done: 0` of the `total` that need a fresh value, before any RPC call, and moves every 50 addresses), or `{running: false}` before it started and once it finished | only the client that sent it; 120/min |
@@ -850,6 +852,7 @@ The server binds `127.0.0.1` by default and needs no token there. For anything e
 | `BLAST_RATE_LIMITS` | auto | `on` / `off` force rate limits (and the sign-in throttle); default: on unless a plain local server |
 | `BLAST_REGEX_BUDGET_MS` | `10000` | regex time budget per query |
 | `BLAST_REGEX_CONCURRENCY` | `2` | regex scans (worker threads) running at once per process (1-8) |
+| `BLAST_COUNTS_EXPENSIVE_MS` | `200` | an index count (GET /api/stats, /api/chains) that took at least this long is kept a while once the index changes and counted again in a worker thread; a quicker one is counted again at once (`0`: every count but the first after a start goes to the worker). For 5 minutes after the worker fails (logged), a due count is made on the server's thread instead |
 | `BLAST_MAX_VALUATIONS_PER_QUERY` | `2000` | fresh valuations one query may start (cost-limited callers) |
 | `BLAST_VALUATIONS_PER_MINUTE` | `5000` | fresh valuations per client per minute (cost-limited callers) |
 | `BLAST_ADAPTER_TIMEOUT_MS` | `30000` | time each valuation adapter has per chain and query |
@@ -1065,7 +1068,8 @@ web/
    more after each further quiet 10 s, as when modules loaded one by one; at 10 s per module from the start, every module
    still loading fails. Rolled back: everything it registered is removed and its later registrations are refused (they
    throw inside its own code, even while another module loads); whatever still got in is removed again when its import
-   settles. A dismissible banner names it and the error, and the rest of the app works. The outcome of every module is
+   settles. Its hooks go quiet too: `on()` listeners, `store.subscribe()` subscribers, `every()` timers and `listen()`
+   DOM listeners that its code made are no longer called (a timer stops, a DOM listener is removed when it would run). A dismissible banner names it and the error, and the rest of the app works. The outcome of every module is
    in `store.get('modules')` and on the About page. Once every module has loaded, a registration that no feature
    module's code makes is refused (it throws).
 5. Once every module has settled and the first answers are in, duplicate ids are settled (see the rules below), the nav
@@ -1109,6 +1113,11 @@ failed to load. A module may import its own helpers from a subfolder (`./watchli
   admin token a write route needs, a 429 says when to retry. `body` holds the parsed error body with its
   machine-readable fields (`partial`, `unfetched`, …). Put the message in a toast or next to the control the user
   pressed. Signing in is a form at `/login` (`SIGN_IN_URL`): never put a token in a URL.
+- **Listeners on `document` or `window`** that outlive your views go through `listen(target, type, fn)`, not
+  `addEventListener`: like `on()` listeners, they stop when your module is rolled back, so a key handler never does half
+  of an interaction whose other half (an `on('route')` listener) went quiet. A listener on your own view's elements can
+  stay a plain `addEventListener`: the element goes with the view. So can one that only closes something your module
+  put on the page (a popup's focusout), so that it still closes after a rollback.
 - **Polling** goes through `every(ms, fn)` (paused while the tab is hidden, never overlapping; `ms` may be a function;
   a run skipped while the tab was hidden happens as soon as it is shown), stopped in the cleanup function your view's
   `render` returns. `stop.poke()` runs it now and restarts the wait (after the interval got shorter, or after an action
@@ -1138,7 +1147,7 @@ failed to load. A module may import its own helpers from a subfolder (`./watchli
 | Chains | `chains()` (GET /api/chains), `chainById`, `chainName`, `chainKey`, `chainBadge(id, {long})`, `explorerUrl(chainId, address)`, `explorerName(chainId)` |
 | UI | `icon(name)` (a line icon from `ICON_NAMES`, decorative), `toast(msg, {kind: 'info'\|'ok'\|'error'})`, `showBanner(id, content, {kind, dismissible, force})`, `dismissBanner(id)`, `contactHtml(contact)`, `matchBadge(kind)`, `copyText`, `copyAndToast(text, message)`, `downloadText(name, text, type)`, `csvCell(v)` (formula-safe, the server export's rule), `every(ms, fn)` (returns `stop`, with `stop.poke()`), `setBusy(btn, on)` / `isBusy(btn)` |
 | Navigation | `navigate(hash)`, `replaceRoute(hash)`, `openContract(chainId, address)`, `closeDrawer()`, `reloadDrawer()`, `refreshNavBadges()`, `searchHref(query, {preset, run})` (`run: false`: load into the form only), `contractHref(chainId, address)`, `encodeQuery`, `decodeQuery` |
-| State | `store.get/set/update/subscribe`, `on(event, fn)` (returns an unsubscribe function), `emit`, `guard(what, fn, fallback)` |
+| State | `store.get/set/update/subscribe`, `on(event, fn)` (returns an unsubscribe function), `emit`, `listen(target, type, fn, options)` (`addEventListener` that stops with your module; returns a remove function), `guard(what, fn, fallback)` |
 | Data | `codeFeatures()` (the server's `codeFeatures`, else `CODE_FEATURES`), `CODE_FEATURES`, `featureLabel(id)`, `MATCH_LABELS`, `CORE_QUERY_KEYS`, `NAV_GROUPS`, `ICON_NAMES` |
 
 Store keys kept by the core: `chains`, `stats` (GET /api/stats, every 15 s), `features` (GET /api/features), `health`,

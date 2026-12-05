@@ -1,18 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CHAINS, DEFAULT_CHAIN, chainIds, getChain, parseChain, parseChains } from '../chains.ts';
-import { changeKey, getBlob, getContract, getCursor, stmt } from '../db/db.ts';
+import { CHAINS, DEFAULT_CHAIN, getChain, parseChain, parseChains } from '../chains.ts';
+import { errText, redact } from '../config.ts';
+import { log } from '../util/log.ts';
+import { changeKey, dbFile, getBlob, getContract, getCursor, isDbOpen, stmt } from '../db/db.ts';
 import { changeAwareMemo } from '../util/memo.ts';
-import { conditionFields, coverage, readCommitment, runQuery, toCsv, unknownQueryFields, type Query, type QueryProgress } from '../query/engine.ts';
+import { countIndex, countIndexInWorker } from './index-counts.ts';
+import { conditionFields, readCommitment, runQuery, toCsv, unknownQueryFields, type Query, type QueryProgress } from '../query/engine.ts';
 import { PRESETS } from '../query/presets.ts';
 import { CODE_FEATURES } from '../analyze/features.ts';
 import { REGEX_LIMITS } from '../query/regex.ts';
 import { blockscoutCursor } from '../ingest/discover.ts';
 import { blockscoutRoute } from '../sources/blockscout.ts';
 import { sourcifyEnabled, sourcifyListBlocked, sourcifySupports } from '../sources/sourcify.ts';
-import { pendingSourcifyCount, sourcifyDiscoveryState } from '../ingest/sourcify.ts';
+import { sourcifyDiscoveryState } from '../ingest/sourcify.ts';
 import { fetchAddresses } from '../ingest/fetch.ts';
-import { queued } from '../ingest/pipeline.ts';
 import { getReplay, listReplays } from '../replay/replays.ts';
 import { storedValuation, valueChain } from '../value/valuation.ts';
 import { cancelJob, getJob, jobTypesInfo, listJobs, submitJob } from '../core/jobs.ts';
@@ -230,23 +232,6 @@ function discoveryState(chainId: number): Record<string, string> {
   return out;
 }
 
-/** Rows per status (queued, fetching, fetched, unverified, clone, nocode, error) and proxies, for every chain. */
-function statusCounts(): Map<number, { byStatus: Record<string, number>; proxies: number }> {
-  const out = new Map<number, { byStatus: Record<string, number>; proxies: number }>();
-  for (const r of stmt('SELECT chain_id, status, COUNT(*) n, SUM(implementation IS NOT NULL) p FROM contracts GROUP BY chain_id, status').all() as {
-    chain_id: number;
-    status: string;
-    n: number;
-    p: number | null;
-  }[]) {
-    let x = out.get(r.chain_id);
-    if (!x) out.set(r.chain_id, (x = { byStatus: {}, proxies: 0 }));
-    x.byStatus[r.status] = r.n;
-    x.proxies += r.p ?? 0;
-  }
-  return out;
-}
-
 /**
  * How discovery reaches a chain right now (the Blockscout client's route for background work, as the ingest job runs
  * it; no network): whether it can, through which host ('public' instance or the 'pro' API), whether the key's plan is
@@ -280,30 +265,62 @@ function sourcifyView(chainId: number, pending: number) {
 }
 
 /**
- * The index's counts behind GET /api/chains and GET /api/stats: rows per chain by language and status, proxies,
- * queued, waiting for a Sourcify check, and for Ethereum the scanned factories and the last fetch, plus the stored
- * replays. Whole-table counts: on the public server's 2.4 GB index they take about a second, and they hold the event
- * loop that long, so every other request (a page's scripts included) waits behind them. They are kept while the index
- * is unchanged; while it changes (jobs write all the time) they are counted again at most about every 20 s (see
- * changeAwareMemo), and never served stale when counting is cheap (a small index, the tests). Everything else in those
- * answers (routes, budgets, cursors, switches) is read fresh on every request.
+ * Counts that took at least this long (ms) are counted again in the worker thread rather than on the server's thread
+ * (BLAST_COUNTS_EXPENSIVE_MS, default 200; 0 sends every count but the first to the worker). The first count after a
+ * start, and every due count for 5 minutes after the worker failed, are made on the server's thread all the same.
  */
-const indexCounts = changeAwareMemo(
-  () => {
-    const ids = chainIds();
-    const chainId = DEFAULT_CHAIN;
-    return {
-      coverage: coverage(ids).byChain,
-      status: statusCounts(),
-      queued: new Map(ids.map((id) => [id, queued(id)])),
-      pendingSourcify: new Map(ids.map((id) => [id, pendingSourcifyCount(id)])),
-      factoriesScanned: (stmt('SELECT COUNT(*) n FROM factory_scans WHERE chain_id = ? AND children IS NOT NULL').get(chainId) as { n: number }).n,
-      lastFetchedAt: (stmt('SELECT MAX(fetched_at) t FROM contracts WHERE chain_id = ?').get(chainId) as { t: number | null }).t,
-      replays: listReplays(),
-    };
+function countsExpensiveMs(): number {
+  const v = process.env.BLAST_COUNTS_EXPENSIVE_MS;
+  const n = Number(v);
+  return v !== undefined && v.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : 200;
+}
+
+/**
+ * The index's counts behind GET /api/chains and GET /api/stats (countIndex() in index-counts.ts). Whole-table counts:
+ * on the public server's 2.4 GB index they take about a second, which would hold the event loop that long, so every
+ * other request (a page's scripts included) would wait behind them. They are kept while the index is unchanged; while
+ * it changes (jobs write all the time), a large index is counted again at most about every 20 s, in a worker thread
+ * (countIndexInWorker), and every answer meanwhile uses the counts kept until then (see changeAwareMemo). A small
+ * index (the tests) is counted again at once, here; so is one in memory. While the worker is broken (for 5 minutes
+ * after it failed), a large one is counted here once due, as before the worker. The first count after a start is made
+ * here too. Everything else in those answers (routes, budgets, cursors,
+ * switches) is read fresh on every request.
+ */
+const indexCounts = changeAwareMemo(() => countIndex(), {
+  key: changeKey,
+  expensiveMs: countsExpensiveMs(),
+  background: () => {
+    const file = dbFile();
+    if (!file) return null;
+    return countIndexInWorker(file).catch((e: unknown) => {
+      // changeAwareMemo then counts on this thread for the next 5 minutes, as before the worker, and tries it again.
+      log.warn(`index counts: the counting worker failed, counting on the server's thread for now: ${redact(errText(e))}`);
+      throw e;
+    });
   },
-  { key: changeKey },
-);
+});
+
+/**
+ * indexCounts(), and from the first call on a timer that keeps the counts at most about a minute behind the index
+ * while it changes and nobody asks: a reader after a quiet spell (the collection tick, every 10 minutes; the first
+ * visitor of the morning) would otherwise get the counts kept since the last reader, from before that spell. It only
+ * starts a count in the worker (never on the server's thread), at most once a minute, and only while the index
+ * changes; it never keeps the process alive.
+ */
+let countsRefresher: NodeJS.Timeout | null = null;
+function keptCounts() {
+  if (!countsRefresher) {
+    countsRefresher = setInterval(() => {
+      try {
+        if (isDbOpen()) indexCounts.refresh(60_000);
+      } catch {
+        /* the database went away meanwhile (tests, tools): the next reader counts */
+      }
+    }, 15_000);
+    countsRefresher.unref();
+  }
+  return indexCounts();
+}
 
 /**
  * An answer built from indexCounts(), with how long the last count of the index took (Server-Timing: counts;dur=MS).
@@ -322,7 +339,7 @@ function sendCounted(ctx: Ctx, body: unknown) {
  * now, and `sourcify` the keyless Sourcify listing's state (every chain Sourcify serves, every language).
  */
 export function chainsInfo() {
-  const counts = indexCounts();
+  const counts = keptCounts();
   return CHAINS.map((c) => {
     const cov = counts.coverage[String(c.id)];
     const st = counts.status.get(c.id);
@@ -355,7 +372,7 @@ export function chainsInfo() {
  */
 export function stats() {
   const chainId = DEFAULT_CHAIN;
-  const counts = indexCounts();
+  const counts = keptCounts();
   const cov = counts.coverage[String(chainId)];
   const st = counts.status.get(chainId);
   const byChain = Object.fromEntries(

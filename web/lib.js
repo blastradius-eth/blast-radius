@@ -217,6 +217,21 @@ export const CORE_QUERY_KEYS = Object.freeze([
 
 /* ------------------------------------------------------------------ store and event bus */
 
+/*
+ * Hooks: event listeners, store subscribers and listen()'s DOM listeners here, every() timers below. Each belongs to
+ * the feature module whose code made it, or to the core (null), as ownerFromStack(true) reads the call stack when it is
+ * made. A rolled-back module may have made hooks already and can go on making them (one that timed out still finishes
+ * loading), so they are skipped once loader.disable() names it. The 'disabled' set is declared further down with the
+ * registries: hooks read it only when they run, never while this file loads.
+ *
+ * A list of hooks is a Map fn -> owner: it runs them in the order they were added, and a function added again stays
+ * one hook, in its first place. One that two owners added (the core and a module, or two modules) belongs to neither:
+ * it is never skipped.
+ */
+const addHook = (list, fn, owner) => list.set(fn, list.has(fn) && list.get(fn) !== owner ? null : owner);
+/** Whether a hook stays silent: the module that made it was rolled back. The core's hooks (null) never do. */
+const muted = (owner) => owner !== null && disabled.has(owner);
+
 const state = new Map();
 const subs = new Map();
 
@@ -228,17 +243,22 @@ const subs = new Map();
  */
 export const store = {
   get: (key) => state.get(key),
+  /** Store the value, then call the key's subscribers as emit() calls listeners (the same order and rules). */
   set(key, value) {
     state.set(key, value);
-    for (const fn of [...(subs.get(key) ?? [])]) guard(`store subscriber (${key})`, () => fn(value));
+    for (const [fn, owner] of [...(subs.get(key) ?? [])]) if (!muted(owner)) guard(`store subscriber (${key})`, () => fn(value));
   },
   update(key, fn) {
     store.set(key, fn(state.get(key)));
   },
-  /** Call fn(value) on every set(key). Returns an unsubscribe function. */
+  /**
+   * Call fn(value) on every set(key). Returns an unsubscribe function. A subscriber a feature module's code adds stops
+   * being called once that module is rolled back (loader.disable).
+   */
   subscribe(key, fn) {
-    if (!subs.has(key)) subs.set(key, new Set());
-    subs.get(key).add(fn);
+    const owner = ownerFromStack(true);
+    if (!subs.has(key)) subs.set(key, new Map());
+    addHook(subs.get(key), fn, owner);
     return () => subs.get(key)?.delete(fn);
   },
 };
@@ -253,14 +273,42 @@ const listeners = new Map();
  *   'contract'  (contract)           the drawer loaded a contract
  *   'selection' (rows)               the selected result rows changed
  *   'auth'      ({status, message})  an API call needed a token the browser does not have
+ * A listener a feature module's code adds (at its top level, after an await, in a render or a timer: whenever) belongs
+ * to that module and stops being called once the module is rolled back (loader.disable).
  */
 export function on(event, fn) {
-  if (!listeners.has(event)) listeners.set(event, new Set());
-  listeners.get(event).add(fn);
+  const owner = ownerFromStack(true);
+  if (!listeners.has(event)) listeners.set(event, new Map());
+  addHook(listeners.get(event), fn, owner);
   return () => listeners.get(event)?.delete(fn);
 }
+/**
+ * Call the event's listeners with the payload, in the order they were added; one that throws is reported and the next
+ * ones still run. The listeners are the ones subscribed when the emit starts, but each is checked just before it is
+ * called: once a listener rolls a module back (loader.disable), that module's listeners still to come in this emit are
+ * skipped too.
+ */
 export function emit(event, payload) {
-  for (const fn of [...(listeners.get(event) ?? [])]) guard(`listener for "${event}"`, () => fn(payload));
+  for (const [fn, owner] of [...(listeners.get(event) ?? [])]) if (!muted(owner)) guard(`listener for "${event}"`, () => fn(payload));
+}
+
+/**
+ * target.addEventListener(type, fn, options), for a feature module's listener on document, window or another target
+ * that outlives its views. Like on(), the listener belongs to the module whose code adds it: once that module is
+ * rolled back (loader.disable), the next time the listener would run it is removed instead. A plain addEventListener
+ * listener goes on running in a rolled-back module whose on() listeners are skipped, so an interaction split between
+ * the two would do half its work: a key that navigates, then waits for 'route' to move focus, would only navigate.
+ * Each call adds a listener of its own (addEventListener keeps one for a function added twice). Returns a function
+ * that removes it.
+ */
+export function listen(target, type, fn, options) {
+  const owner = ownerFromStack(true);
+  function listener(event) {
+    if (muted(owner)) target.removeEventListener(type, listener, options);
+    else fn.call(this, event);
+  }
+  target.addEventListener(type, listener, options);
+  return () => target.removeEventListener(type, listener, options);
 }
 
 /** Run fn; report (never rethrow) an exception from extension code. Returns fn's value or `fallback`. */
@@ -496,9 +544,13 @@ export function csvCell(v) {
  * before each wait. A run skipped while the tab was hidden happens as soon as it is shown again (a view first rendered
  * in a background tab does not sit on "Loading…" for a whole interval). Returns stop(); stop.poke() runs fn now (or
  * right after the run in progress) and restarts the wait, e.g. when the interval just got shorter. Views stop it in
- * the cleanup function their render returns.
+ * the cleanup function their render returns. A timer a feature module's code starts belongs to that module (see on()):
+ * once the module is rolled back (loader.disable), the next time the timer would run it stops for good instead, as
+ * stop() does (a run under way finishes; `ms` is not read again); stop() and stop.poke() can still be called, and then
+ * do nothing.
  */
 export function every(ms, fn, { immediate = true } = {}) {
+  const owner = ownerFromStack(true);
   let stopped = false;
   let busy = false;
   let again = false;
@@ -511,8 +563,20 @@ export function every(ms, fn, { immediate = true } = {}) {
     poke();
   };
   document.addEventListener?.('visibilitychange', onVisible);
+  // Defined before the first tick, which stops the timer at once when the module starting it was rolled back already
+  // (one that timed out and goes on loading).
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    document.removeEventListener?.('visibilitychange', onVisible);
+  };
+  /** Whether to go no further: stopped, or stopped now because the module that started it was rolled back. */
+  const over = () => {
+    if (!stopped && muted(owner)) stop();
+    return stopped;
+  };
   const tick = async () => {
-    if (stopped) return;
+    if (over()) return;
     clearTimeout(timer);
     if (document.hidden) missed = true;
     else if (!busy) {
@@ -525,7 +589,7 @@ export function every(ms, fn, { immediate = true } = {}) {
         busy = false;
       }
     }
-    if (stopped) return;
+    if (over()) return;
     if (again) {
       again = false;
       return tick();
@@ -539,11 +603,6 @@ export function every(ms, fn, { immediate = true } = {}) {
   }
   if (immediate) tick();
   else timer = setTimeout(tick, wait());
-  const stop = () => {
-    stopped = true;
-    clearTimeout(timer);
-    document.removeEventListener?.('visibilitychange', onVisible);
-  };
   stop.poke = poke;
   return stop;
 }
@@ -622,6 +681,11 @@ const labels = new WeakMap();
 let counter = 0;
 /** Who registrations are attributed to while modules load; null once startup is over (see loader.done()). */
 let currentOwner = 'core';
+/**
+ * Feature modules rolled back (loader.disable): their registrations are refused, and the hooks their code made (on()
+ * listeners, store subscribers, every() timers, listen() listeners) no longer run. The hooks, further up, read it only
+ * when they run, never while this file loads.
+ */
 const disabled = new Set();
 /** Feature modules loader.done() rolled back because a module earlier in the load order kept one of their ids: owner → why. */
 const displaced = new Map();
@@ -634,8 +698,13 @@ let settled = false;
  * still recognized after its import has moved on, so its late registrations are never attributed to whatever loads
  * at that moment, and a module that failed or timed out cannot register anything afterwards. Null when no frame
  * is a feature's (the core, or a stack the browser does not give).
+ *
+ * With `direct` (for hooks: on(), store.subscribe(), every(), listen()), only the code that called into this file
+ * counts: a feature module's frame, else the core (null). The core makes hooks of its own while a module's call is
+ * still on the stack (a module's refreshNavBadges() restarts every nav badge's timer; its navigate() can render a core
+ * view at once), and those must not go silent with that module.
  */
-function ownerFromStack() {
+function ownerFromStack(direct = false) {
   let stack = '';
   try {
     stack = String(new Error().stack ?? '');
@@ -644,13 +713,24 @@ function ownerFromStack() {
   }
   const origin = typeof location === 'object' && location?.origin ? location.origin : '';
   for (const line of stack.split('\n')) {
-    const i = line.indexOf('/features/');
-    if (i < 0) continue;
-    if (origin && !line.includes(`${origin}/features/`)) continue;
-    const m = line.slice(i + '/features/'.length).match(/^([A-Za-z0-9][A-Za-z0-9._-]{0,99}?)(?:\.js(?=[:?#)\s]|$)|\/)/);
-    if (m) return `feature:${m[1]}`;
+    // The direct caller: the first frame in a script other than this file (the "Error" line, native code and async
+    // markers name no script).
+    if (direct && (!line.includes('://') || line.includes(SELF))) continue;
+    const owner = featureOfFrame(line, origin);
+    if (owner || direct) return owner;
   }
   return null;
+}
+/** This file's frames in a stack: its URL, then ':<line>:<column>'. */
+const SELF = `${import.meta.url}:`;
+/** The feature module ('feature:<name>') a stack frame is in: '/features/<name>.js' or a helper in '/features/<name>/',
+ *  on this origin. Else null. */
+function featureOfFrame(line, origin) {
+  const i = line.indexOf('/features/');
+  if (i < 0) return null;
+  if (origin && !line.includes(`${origin}/features/`)) return null;
+  const m = line.slice(i + '/features/'.length).match(/^([A-Za-z0-9][A-Za-z0-9._-]{0,99}?)(?:\.js(?=[:?#)\s]|$)|\/)/);
+  return m ? `feature:${m[1]}` : null;
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/;
@@ -970,7 +1050,15 @@ export const loader = {
     settled = true;
     currentOwner = null;
   },
-  /** Remove everything `owner` registered and refuse its later registrations. Returns how many items were removed. */
+  /**
+   * Roll `owner` back: remove everything it registered and refuse its later registrations. Its code may still run (a
+   * module that timed out goes on loading), so its hooks go quiet too, the ones it makes later included: its on()
+   * listeners and store subscribers are skipped from now on (in an emit or a store.set() under way too: the ones not
+   * called yet), and each of its every() timers and listen() listeners stops for good the next time it would run.
+   * What it set up otherwise goes on (a plain addEventListener listener, a setTimeout, an await under way): a module
+   * that adds its document and window listeners with plain addEventListener could still act on a key or a click once
+   * rolled back, and miss the on() listener that would finish the job. Returns how many items were removed.
+   */
   disable(owner) {
     if (owner === 'core') return 0;
     disabled.add(owner);

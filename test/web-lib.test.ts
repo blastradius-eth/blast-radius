@@ -8,8 +8,9 @@ import { REPO, prepareEnv } from './helpers.ts';
 
 // The browser toolkit's DOM-free parts, run in Node: CSV cells and the selected-rows export match the server's export,
 // the module loader attributes registrations to the module in the call stack (a module that timed out cannot register
-// later, and nothing registers after startup), api() hands a successful answer's headers to onHeaders (fetch mocked),
-// polling can be poked, the drawer opens the right source file, and job log times are shown in local time.
+// later, and nothing registers after startup), a rolled-back module's listeners (its listen() DOM listeners too),
+// store subscribers and timers go quiet, api() hands a successful answer's headers to onHeaders (fetch mocked), polling
+// can be poked, the drawer opens the right source file, and job log times are shown in local time.
 const env = prepareEnv({ features: 'none' });
 after(env.cleanup);
 const { csvCell: serverCsvCell, toCsv } = await import('../src/query/engine.ts');
@@ -428,6 +429,329 @@ test('every(): a run skipped while the tab was hidden happens as soon as it is s
   stop();
   assert.equal(listeners.has('visibilitychange'), false, 'stop() removes its listener');
   (globalThis as { document?: unknown }).document = { hidden: false };
+});
+
+// A rolled-back module's hooks: feature modules served from /features/<name>.js (and a helper in /features/<name>/),
+// the way the app loads them, as in the loader tests above. A hook belongs to the module whose code calls on(),
+// store.subscribe(), every() or listen(); this file is the core.
+function featureDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blast-web-'));
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type": "module"}');
+  const file = (name: string) => path.join(dir, 'features', `${name}.js`);
+  return {
+    write(name: string, body: string) {
+      fs.mkdirSync(path.dirname(file(name)), { recursive: true });
+      fs.writeFileSync(file(name), `import { every, listen, on, store } from ${JSON.stringify(webUrl('lib.js'))};\n${body}`);
+    },
+    load: (name: string): Promise<any> => import(pathToFileURL(file(name)).href),
+  };
+}
+/** A fresh log the test's modules push to (globalThis.__hooks). */
+const hooksLog = (): string[] => ((globalThis as { __hooks?: string[] }).__hooks = []);
+
+test("a rolled-back module's listeners and store subscribers are skipped from then on; the core's and other modules' still run, and unsubscribing still works", async () => {
+  const f = featureDir();
+  const log = hooksLog();
+  f.write('hooks-gone/helper', `export const late = () => on('hooks:ping', (p) => globalThis.__hooks.push('gone helper ' + p));`);
+  f.write(
+    'hooks-gone',
+    `import { late } from './hooks-gone/helper.js';
+     export const off = on('hooks:ping', (p) => globalThis.__hooks.push('gone ' + p));
+     export const unsub = store.subscribe('hooks:key', (v) => globalThis.__hooks.push('gone sub ' + v));
+     late();
+     export const also = (fn) => on('hooks:ping', fn);`,
+  );
+  f.write('hooks-kept', `on('hooks:ping', (p) => globalThis.__hooks.push('kept ' + p)); store.subscribe('hooks:key', (v) => globalThis.__hooks.push('kept sub ' + v));`);
+  const gone = await f.load('hooks-gone');
+  await f.load('hooks-kept');
+  const offCore = lib.on('hooks:ping', (p: number) => log.push(`core ${p}`));
+  const unsubCore = lib.store.subscribe('hooks:key', (v: string) => log.push(`core sub ${v}`));
+  // A function the core and the module both subscribed stays one hook, in its first place, and is the module's no more.
+  const shared = (p: number) => log.push(`shared ${p}`);
+  lib.on('hooks:ping', shared);
+  gone.also(shared);
+  lib.emit('hooks:ping', 1);
+  lib.store.set('hooks:key', 'a');
+  assert.deepEqual(log, ['gone 1', 'gone helper 1', 'kept 1', 'core 1', 'shared 1', 'gone sub a', 'kept sub a', 'core sub a']);
+
+  log.length = 0;
+  lib.loader.disable('feature:hooks-gone');
+  lib.emit('hooks:ping', 2);
+  lib.store.set('hooks:key', 'b');
+  assert.deepEqual(log, ['kept 2', 'core 2', 'shared 2', 'kept sub b', 'core sub b'], 'the module is skipped, its helper file too');
+  assert.equal(lib.store.get('hooks:key'), 'b', 'the value is stored all the same');
+
+  // Unsubscribing works as before: the rolled-back module's (nothing changes) and the core's.
+  assert.equal(gone.off(), true);
+  assert.equal(gone.unsub(), true);
+  offCore();
+  unsubCore();
+  lib.on('hooks:ping', shared)(); // the shared function is one hook: one unsubscribe ends it for both owners
+  log.length = 0;
+  lib.emit('hooks:ping', 3);
+  lib.store.set('hooks:key', 'c');
+  assert.deepEqual(log, ['kept 3', 'kept sub c']);
+});
+
+test("a module's hook made after an await is still its own, and one it makes once it is rolled back (still loading after its timeout) never runs", async () => {
+  (globalThis as { document?: unknown }).document = { hidden: false };
+  const f = featureDir();
+  const log = hooksLog();
+  const g = globalThis as { __hooksGate?: () => void };
+  const open = async () => {
+    while (!g.__hooksGate) await new Promise((r) => setTimeout(r, 5));
+    const go = g.__hooksGate;
+    g.__hooksGate = undefined;
+    go();
+  };
+  f.write(
+    'hooks-slow',
+    `await new Promise((r) => (globalThis.__hooksGate = r));
+     on('hooks:late', () => globalThis.__hooks.push('slow, after an await'));
+     await new Promise((r) => (globalThis.__hooksGate = r));
+     on('hooks:late', () => globalThis.__hooks.push('slow, rolled back'));
+     store.subscribe('hooks:late', () => globalThis.__hooks.push('slow sub, rolled back'));
+     export const stop = every(60000, () => void globalThis.__hooks.push('slow timer, rolled back'));`,
+  );
+  f.write('hooks-quick', `on('hooks:late', () => globalThis.__hooks.push('quick'));`);
+  const slow = f.load('hooks-slow');
+  slow.catch(() => undefined); // checked below
+  while (!g.__hooksGate) await new Promise((r) => setTimeout(r, 5));
+  await f.load('hooks-quick'); // another module loads while the slow one waits
+  await open();
+  while (!g.__hooksGate) await new Promise((r) => setTimeout(r, 5)); // its first listener is in
+  lib.emit('hooks:late');
+  assert.deepEqual(log, ['quick', 'slow, after an await']);
+  lib.loader.disable('feature:hooks-slow'); // its timeout
+  await open();
+  const { stop } = await slow; // its hooks do not throw, unlike its registrations: the module's own code goes on, unheard
+  lib.emit('hooks:late');
+  lib.store.set('hooks:late', 1);
+  await flushAll();
+  stop(); // stopped already; and a failing run must not wait for its 60 s timer
+  assert.deepEqual(log, ['quick', 'slow, after an await', 'quick'], 'nothing of the rolled-back module runs, its timer included');
+});
+
+test("a listener that rolls a module back keeps that module's later listeners out of the same emit (store.set too); the order and the error reports stay", async (t) => {
+  const errors = t.mock.method(console, 'error', () => undefined);
+  const f = featureDir();
+  const log = hooksLog();
+  f.write(
+    'hooks-mid',
+    `on('hooks:mid', () => globalThis.__hooks.push('mid 1'));
+     on('hooks:mid', () => { throw new Error('mid 2 broke'); });
+     export const more = () => on('hooks:mid', () => globalThis.__hooks.push('mid 3'));`,
+  );
+  f.write(
+    'hooks-midset',
+    `store.subscribe('hooks:midset', (v) => globalThis.__hooks.push('midset 1 ' + v));
+     export const more = () => store.subscribe('hooks:midset', (v) => globalThis.__hooks.push('midset 2 ' + v));`,
+  );
+  f.write('hooks-bystander', `on('hooks:mid', () => globalThis.__hooks.push('bystander'));`);
+  const mid = await f.load('hooks-mid');
+  const midset = await f.load('hooks-midset');
+  // The core rolls a module back from a callback that runs between that module's own.
+  lib.on('hooks:mid', () => {
+    log.push('core rolls mid back');
+    lib.loader.disable('feature:hooks-mid');
+  });
+  lib.store.subscribe('hooks:midset', () => {
+    log.push('core rolls midset back');
+    lib.loader.disable('feature:hooks-midset');
+  });
+  mid.more();
+  midset.more();
+  await f.load('hooks-bystander');
+  lib.on('hooks:mid', () => log.push('core after'));
+  lib.store.subscribe('hooks:midset', (v: number) => log.push(`core after ${v}`));
+
+  lib.emit('hooks:mid');
+  lib.store.set('hooks:midset', 7);
+  assert.deepEqual(log, ['mid 1', 'core rolls mid back', 'bystander', 'core after', 'midset 1 7', 'core rolls midset back', 'core after 7']);
+  assert.equal(errors.mock.callCount(), 1, 'the listener that threw was reported, and the next ones ran');
+  assert.deepEqual(errors.mock.calls[0].arguments.map(String), ['Blast Radius: listener for "hooks:mid" failed:', 'Error: mid 2 broke']);
+});
+
+test("the hooks the core makes while a module's call is under way stay the core's (a module's refreshNavBadges() restarts every badge's timer)", async () => {
+  (globalThis as { document?: unknown }).document = { hidden: false };
+  const f = featureDir();
+  f.write('hooks-caller', `export const callCore = (fn) => fn();`); // as refreshNavBadges() or navigate() call into app.js
+  const caller = await f.load('hooks-caller');
+  const log: string[] = [];
+  const off = caller.callCore(() => lib.on('hooks:core', () => log.push('listener')));
+  const unsub = caller.callCore(() => lib.store.subscribe('hooks:core', () => log.push('subscriber')));
+  const stop = caller.callCore(() => lib.every(60_000, () => void log.push('timer')));
+  const target = new EventTarget();
+  const unlisten = caller.callCore(() => lib.listen(target, 'hooks:core', () => log.push('DOM listener')));
+  lib.loader.disable('feature:hooks-caller');
+  lib.emit('hooks:core');
+  lib.store.set('hooks:core', 1);
+  target.dispatchEvent(new Event('hooks:core'));
+  stop.poke();
+  await flushAll();
+  off();
+  unsub();
+  unlisten();
+  stop(); // before asserting: a failing run must not wait for its 60 s timer
+  assert.deepEqual(log, ['timer', 'listener', 'subscriber', 'DOM listener', 'timer']);
+});
+
+test("every(): a rolled-back module's timer stops for good the next time it would run (a run under way finishes first); stop() and poke() still work", async (t) => {
+  const watching = new Set<() => void>(); // the visibilitychange listeners of the timers
+  (globalThis as { document?: unknown }).document = {
+    hidden: false,
+    addEventListener: (_: string, fn: () => void) => void watching.add(fn),
+    removeEventListener: (_: string, fn: () => void) => void watching.delete(fn),
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = featureDir();
+  const log = hooksLog();
+  f.write('hooks-poll', `export const stop = every(() => (globalThis.__hooks.push('poll reads its interval'), 1000), () => void globalThis.__hooks.push('poll'));`);
+  f.write('hooks-steady', `export const stop = every(1000, () => void globalThis.__hooks.push('steady'));`);
+  f.write(
+    'hooks-busy',
+    `let done = null;
+     export const finish = () => done?.();
+     export const stop = every(() => (globalThis.__hooks.push('busy reads its interval'), 1000), async () => {
+       globalThis.__hooks.push('busy starts');
+       await new Promise((r) => (done = r));
+       globalThis.__hooks.push('busy ends');
+     });`,
+  );
+  const poll = await f.load('hooks-poll');
+  const steady = await f.load('hooks-steady');
+  const stopCore = lib.every(1000, () => void log.push('core'));
+  await flushAll();
+  assert.deepEqual([...log].sort(), ['core', 'poll', 'poll reads its interval', 'steady'], 'each ran at once');
+  assert.equal(watching.size, 3);
+
+  lib.loader.disable('feature:hooks-poll');
+  log.length = 0;
+  t.mock.timers.tick(1000);
+  await flushAll();
+  assert.deepEqual([...log].sort(), ['core', 'steady'], 'the rolled-back module neither runs nor reads its interval');
+  assert.equal(watching.size, 2, 'it stopped as stop() does: no visibilitychange listener left');
+  t.mock.timers.tick(5000);
+  await flushAll();
+  poll.stop.poke();
+  poll.stop();
+  await flushAll();
+  assert.ok(!log.some((x) => x.startsWith('poll')), `stopped for good: ${log.join(', ')}`);
+
+  // Rolled back while a run is under way: the run finishes, and no new wait starts.
+  log.length = 0;
+  const busy = await f.load('hooks-busy');
+  assert.deepEqual(log, ['busy starts']);
+  assert.equal(watching.size, 3);
+  lib.loader.disable('feature:hooks-busy');
+  busy.finish();
+  await flushAll();
+  t.mock.timers.tick(5000);
+  await flushAll();
+  assert.deepEqual(log.filter((x) => x.startsWith('busy')), ['busy starts', 'busy ends']);
+  assert.equal(watching.size, 2);
+  busy.stop.poke();
+  await flushAll();
+  assert.equal(log.filter((x) => x.startsWith('busy')).length, 2);
+
+  steady.stop();
+  stopCore();
+  assert.equal(watching.size, 0);
+  (globalThis as { document?: unknown }).document = { hidden: false };
+});
+
+/** An EventTarget that knows which listeners it holds (listen() adds a wrapper of the function it is given). */
+class HeldTarget extends EventTarget {
+  held: { type: string; fn: unknown; capture: boolean }[] = [];
+  addEventListener(type: string, fn: EventListenerOrEventListenerObject | null, options?: AddEventListenerOptions | boolean) {
+    const capture = typeof options === 'boolean' ? options : !!options?.capture;
+    if (!this.held.some((h) => h.type === type && h.fn === fn && h.capture === capture)) this.held.push({ type, fn, capture });
+    super.addEventListener(type, fn, options);
+  }
+  removeEventListener(type: string, fn: EventListenerOrEventListenerObject | null, options?: EventListenerOptions | boolean) {
+    const capture = typeof options === 'boolean' ? options : !!options?.capture;
+    this.held = this.held.filter((h) => !(h.type === type && h.fn === fn && h.capture === capture));
+    super.removeEventListener(type, fn, options);
+  }
+}
+
+test("listen(): a rolled-back module's DOM listener is removed the next time it would run, one it adds once rolled back too; the core's and other modules' keep running, and removing still works", async () => {
+  const f = featureDir();
+  const log = hooksLog();
+  const target = new HeldTarget();
+  (globalThis as { __domTarget?: EventTarget }).__domTarget = target;
+  f.write(
+    'dom-gone',
+    `const t = globalThis.__domTarget;
+     listen(t, 'dom:ping', function (e) { globalThis.__hooks.push('gone ' + e.type + (this === t ? ' on its target' : '')); });
+     export const off = listen(t, 'dom:pong', () => globalThis.__hooks.push('gone pong'));
+     export const late = () => listen(t, 'dom:ping', () => globalThis.__hooks.push('gone, added once rolled back'));`,
+  );
+  f.write('dom-kept', `listen(globalThis.__domTarget, 'dom:ping', () => globalThis.__hooks.push('kept'));`);
+  const gone = await f.load('dom-gone');
+  await f.load('dom-kept');
+  // The core's listener has an option: the function listen() returns must remove it with the same one.
+  const offCore = lib.listen(target, 'dom:ping', () => log.push('core'), { capture: true });
+  const ping = () => target.dispatchEvent(new Event('dom:ping'));
+  ping();
+  assert.deepEqual(log, ['gone dom:ping on its target', 'kept', 'core']);
+
+  log.length = 0;
+  lib.loader.disable('feature:dom-gone');
+  gone.late(); // its code goes on after the rollback (a module that timed out still finishes loading)
+  assert.equal(target.held.length, 5, 'nothing is removed before it would run');
+  ping();
+  assert.deepEqual(log, ['kept', 'core'], 'the rolled-back module is skipped, the listener it added once rolled back too');
+  assert.equal(target.held.length, 3, 'and the listeners of it that would have run are off the target');
+  ping();
+  assert.deepEqual(log, ['kept', 'core', 'kept', 'core']);
+
+  // Removing works as before: the rolled-back module's listener that has not run since, and the core's.
+  gone.off();
+  offCore();
+  assert.deepEqual(target.held.map((h) => h.type), ['dom:ping'], "only the other module's listener is left");
+  log.length = 0;
+  ping();
+  target.dispatchEvent(new Event('dom:pong'));
+  assert.deepEqual(log, ['kept']);
+});
+
+test("listen(): a key a rolled-back module handles does nothing at all, not half of it (a '/' that navigates, then waits for the route to focus the form)", async () => {
+  const f = featureDir();
+  const log = hooksLog();
+  const g = globalThis as { __keys?: EventTarget; __plainKeys?: EventTarget; __navigate?: (id: string) => void };
+  g.__keys = new EventTarget();
+  g.__plainKeys = new EventTarget();
+  // The core renders the page and says so, as app.js's navigate() does ('dom:route' stands in for 'route').
+  g.__navigate = (id) => lib.emit('dom:route', { id });
+  f.write(
+    'dom-keys',
+    `const focusSearch = (how) => {
+       globalThis.__hooks.push(how + ': navigates');
+       const off = on('dom:route', (e) => {
+         off();
+         globalThis.__hooks.push(how + ': focuses the ' + e.id + ' form');
+       });
+       globalThis.__navigate('search');
+     };
+     listen(globalThis.__keys, 'keydown', () => focusSearch('listen'));
+     globalThis.__plainKeys.addEventListener('keydown', () => focusSearch('addEventListener'));`,
+  );
+  await f.load('dom-keys');
+  const press = (t: EventTarget) => t.dispatchEvent(new Event('keydown'));
+  press(g.__keys);
+  press(g.__plainKeys);
+  assert.deepEqual(log, ['listen: navigates', 'listen: focuses the search form', 'addEventListener: navigates', 'addEventListener: focuses the search form']);
+
+  log.length = 0;
+  lib.loader.disable('feature:dom-keys');
+  press(g.__keys);
+  assert.deepEqual(log, [], 'with listen(), the key does nothing once its module is rolled back');
+  // A plain listener still acts, but the route listener that would finish the job is the module's and is skipped: the
+  // page changes and focus stays where it was (lib.js says so at loader.disable).
+  press(g.__plainKeys);
+  assert.deepEqual(log, ['addEventListener: navigates']);
 });
 
 test('the drawer opens the file named exactly after the contract, never its interface', () => {

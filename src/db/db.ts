@@ -226,6 +226,21 @@ export function openDb(file = DB_PATH): DatabaseSync {
   return d;
 }
 
+/**
+ * Make a read-only connection to `file` this thread's database, with no schema and no migrations: for a worker thread
+ * that only reads the index the server's thread keeps (src/server/index-counts-worker.ts). openDb() and stmt() use it
+ * from then on, so code shared with the server reads through it and can never write.
+ */
+export function useReadOnlyDb(file: string): DatabaseSync {
+  if (db) throw new Error('useReadOnlyDb: a database is already open in this thread');
+  guardLiveIndex(file);
+  const d = new DatabaseSync(file, { readOnly: true });
+  d.exec('PRAGMA busy_timeout = 5000');
+  db = d;
+  opened++;
+  return d;
+}
+
 /** Close the database (tests, tools). The next openDb() opens it again. */
 export function closeDb(): void {
   stmtCache.clear();

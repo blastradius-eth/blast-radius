@@ -21,7 +21,9 @@ registerRowBadge({ id: 'mine:badge', render: (row) => (row.extras.mine ? html`<s
 
 Registries: `registerView`, `registerDrawerSection`, `registerResultAction`, `registerRowBadge`, `registerResultColumn`,
 `registerSearchField`, `registerNavBadge`. Escape everything with ``html`…` ``, no inline scripts or styles (strict
-CSP), same-origin `api()` calls only.
+CSP), same-origin `api()` calls only. A listener on `document` or `window` goes through `listen(target, type, fn)`, so
+it stops with the module, as `on()`, `store.subscribe()` and `every()` hooks do; one that only closes something the
+module put on the page (a popup's focusout) may stay a plain `addEventListener`, so it still closes after a rollback.
 
 The full contract (loading, rules, toolkit, store and events, every registry, URLs) and a complete example feature are
 in the "Web modules" section of [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md#web-modules).

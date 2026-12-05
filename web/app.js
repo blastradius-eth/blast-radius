@@ -250,39 +250,227 @@ function navigate(hash) {
 function setActiveNav(id) {
   for (const a of $$('#nav a[data-nav]')) {
     const on = a.dataset.nav === id;
+    // Only a change is written (toggle() with its second argument leaves a class that agrees as it is): buildNav calls
+    // this on every update, and an update that changes nothing must write nothing.
     a.classList.toggle('active', on);
-    if (on) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
+    if (!on) a.removeAttribute('aria-current');
+    else if (a.getAttribute('aria-current') !== 'page') a.setAttribute('aria-current', 'page');
   }
 }
 
-/** The nav: the views that have a nav link, in the sections of NAV_GROUPS (a labelled list each), with their icons. */
+/**
+ * The nav: the views that have a nav link, in the sections of NAV_GROUPS (a labelled list each), with their icons.
+ *
+ * Feature modules register their views while the page starts, in parallel, and each registration updates the nav while
+ * the user may be in it already: pressing a link, on a focused link, reading the open menu. So the nav is updated in
+ * place, never built again: a link stays the same element for as long as its view is listed (keyed by its view id),
+ * and so does a section (keyed by its NAV_GROUPS id). Only what changed is written, so an update that changes nothing
+ * writes nothing. New links and sections go where they belong, and the ones whose views are gone (a module rolled back)
+ * are removed. As few elements as possible move, and never the one holding focus while others can move instead:
+ * moving an element takes focus out of it.
+ */
 function buildNav() {
-  // Modules register while the user may already be in the nav (the menu open, a link focused): the focused link hands
-  // focus to its new self, and stays in view if it was (links added above it can push it out of the menu's view). A
-  // link the user scrolled away from (a wheel or a finger through the open menu) leaves the menu where they put it.
-  const prev = document.activeElement?.closest?.('#nav a[data-nav]') ?? null;
-  const focused = prev?.dataset.nav ?? null;
-  const shown = !!prev && inNavView(prev);
+  const nav = $('#nav');
+  if (!nav) return;
+  wireNav(nav);
+  if (navHold.down || navHold.timer) {
+    navHold.pending = true; // a press is on: this update waits for its click (holdForPress)
+    return;
+  }
   const items = views().filter((v) => v.nav !== false);
   const groups = NAV_GROUPS.map((g) => ({ ...g, items: items.filter((v) => v.group === g.id) })).filter((g) => g.items.length);
-  const link = (v) =>
-    html`<li><a href="#/${v.id}" data-nav="${v.id}">${icon(v.icon)}<span class="nlabel">${typeof v.nav === 'string' ? v.nav : v.title}</span><span class="nbadges" data-badges="${v.id}"></span></a></li>`;
-  setHTML(
-    $('#nav'),
-    html`${groups.map((g) =>
-      g.label
-        ? html`<div class="nav-group nav-${g.id}"><span class="nav-label" id="nav-label-${g.id}">${g.label}</span><ul aria-labelledby="nav-label-${g.id}">${g.items.map(link)}</ul></div>`
-        : html`<div class="nav-group nav-${g.id}"><ul>${g.items.map(link)}</ul></div>`,
-    )}`,
-  );
+  // A focused link keeps focus (it gets it back should it have to move to another section), and stays in view if it was
+  // in full: links added above it push it down. One the user scrolled away from (a wheel or a finger through the open
+  // menu) leaves the nav where they put it.
+  const focused = focusedNavLink();
+  const shown = !!focused && inNavView(focused);
+  const links = new Map($$('a[data-nav]', nav).map((a) => [a.dataset.nav, a]));
+  const listed = new Set(items.map((v) => v.id));
+  for (const [id, a] of links) if (!listed.has(id)) a.closest('li')?.remove();
+  const boxes = new Map([...nav.children].map((el) => [navGroupOf(el), el]));
+  const sections = groups.map((g) => boxes.get(g.id) ?? parseOne(navGroupHTML(g)));
+  arrange(nav, sections, holdingFocus(sections));
+  const added = new Set();
+  groups.forEach((g, i) => {
+    const rows = g.items.map((v) => {
+      const a = links.get(v.id);
+      if (!a) {
+        added.add(v.id);
+        return parseOne(navLinkHTML(v));
+      }
+      updateNavLink(a, v);
+      return a.closest('li');
+    });
+    arrange($(':scope > ul', sections[i]), rows, holdingFocus(rows));
+  });
+  for (const [id, box] of boxes) if (!groups.some((g) => g.id === id)) box.remove();
+  // The links already there keep their badges as painted; a new one gets its own, and a badge no longer registered (its
+  // module was rolled back) leaves its link, as when the nav was built again on every update.
+  const badges = navBadges();
+  for (const b of badges) if (added.has(b.viewId)) paintBadge(b);
+  for (const el of $$('[data-badge]', nav))
+    if (!badges.some((b) => b.id === el.dataset.badge && b.viewId === el.closest('[data-badges]')?.dataset.badges)) el.remove();
   setActiveNav(R.view?.id);
-  for (const b of navBadges()) paintBadge(b);
-  const again = focused && $(`#nav a[data-nav="${focused}"]`);
-  if (again) {
-    again.focus({ preventScroll: true });
-    if (shown) again.scrollIntoView({ block: 'nearest' });
+  if (focused?.isConnected) {
+    const at = document.activeElement;
+    if (at !== focused && (!at || at === document.body)) focused.focus({ preventScroll: true });
+    if (shown && !inNavView(focused)) focused.scrollIntoView({ block: 'nearest' });
   }
+  noteNavFocus();
+}
+
+const navText = (v) => (typeof v.nav === 'string' ? v.nav : v.title);
+/** A view's nav link; paintBadge fills its .nbadges. */
+const navLinkHTML = (v) =>
+  html`<li><a href="#/${v.id}" data-nav="${v.id}">${icon(v.icon)}<span class="nlabel">${navText(v)}</span><span class="nbadges" data-badges="${v.id}"></span></a></li>`;
+/** A section of the nav, its list still empty: labelled by its heading, or plain (the first one, and the foot). */
+const navGroupHTML = (g) =>
+  g.label
+    ? html`<div class="nav-group nav-${g.id}"><span class="nav-label" id="nav-label-${g.id}">${g.label}</span><ul aria-labelledby="nav-label-${g.id}"></ul></div>`
+    : html`<div class="nav-group nav-${g.id}"><ul></ul></div>`;
+/** Which section of NAV_GROUPS a child of #nav is, by its nav-<id> class. */
+const navGroupOf = (el) => NAV_GROUPS.find((g) => el.classList.contains(`nav-${g.id}`))?.id;
+/** The one of `els` that holds focus, if one does. */
+const holdingFocus = (els) => els.find((el) => el.contains(document.activeElement));
+
+/** The element a one-element html`` fragment makes, parsed away from the page. */
+function parseOne(frag) {
+  const t = document.createElement('template');
+  setHTML(t, frag);
+  return t.content.firstElementChild;
+}
+
+/** Each icon parsed once: a link's icon is compared with it, and replaced with a copy of it when it differs. */
+const navIcons = new Map();
+function navIcon(name) {
+  if (!navIcons.has(name)) navIcons.set(name, parseOne(icon(name)));
+  return navIcons.get(name);
+}
+
+/** A link whose view changed (a module earlier in the load order registered the same id): only what differs is written. */
+function updateNavLink(a, v) {
+  if (a.getAttribute('href') !== `#/${v.id}`) a.setAttribute('href', `#/${v.id}`);
+  const svg = a.querySelector(':scope > svg');
+  if (svg && !svg.isEqualNode(navIcon(v.icon))) svg.replaceWith(navIcon(v.icon).cloneNode(true));
+  const label = a.querySelector(':scope > .nlabel');
+  if (label && label.textContent !== navText(v)) label.textContent = navText(v);
+}
+
+/**
+ * Puts `want` (elements, in this order) in `parent`, moving as few of them as it can: of those in `parent` already, the
+ * most that are in this order already stay where they are, `pinned` (the one holding focus) always among them, and
+ * the others move around them. Other children of `parent` are left where they are (the caller moves or removes them).
+ */
+function arrange(parent, want, pinned) {
+  const at = new Map([...parent.children].map((el, i) => [el, i]));
+  const here = want.filter((el) => at.has(el));
+  // The heaviest run of `here` whose places only increase, `pinned` outweighing all the others together. A list holds a
+  // few dozen links at most, so the plain quadratic search does.
+  const weight = (el) => (el === pinned ? here.length + 1 : 1);
+  const best = here.map(weight);
+  const prev = here.map(() => -1);
+  for (let i = 0; i < here.length; i++)
+    for (let j = 0; j < i; j++)
+      if (at.get(here[j]) < at.get(here[i]) && best[j] + weight(here[i]) > best[i]) {
+        best[i] = best[j] + weight(here[i]);
+        prev[i] = j;
+      }
+  const stay = new Set();
+  for (let i = best.indexOf(Math.max(...best)); i >= 0; i = prev[i]) stay.add(here[i]);
+  // From the last to the first: each one that moves goes right before the one that follows it, which is in place.
+  let next = null;
+  for (let i = want.length - 1; i >= 0; i--) {
+    const el = want[i];
+    if (!stay.has(el) && !(el.parentNode === parent && el.nextElementSibling === next)) parent.insertBefore(el, next);
+    next = el;
+  }
+}
+
+/** The nav link that has focus, if one has. */
+const focusedNavLink = () => document.activeElement?.closest?.('#nav a[data-nav]') ?? null;
+
+/**
+ * Whether the focused nav link showed in full when it was last looked at: when it took focus, when the nav or the
+ * menu scrolled or changed size, when the nav was updated. Only then is it kept in view when the nav's visible area
+ * changes size (the index pill below the nav grows, the window is resized): a link the user scrolled away from stays
+ * where they put it.
+ */
+let navFocusShown = false;
+function noteNavFocus() {
+  const a = focusedNavLink();
+  // A link in the closed menu (below 1100 px) has no box and shows nowhere; inNavView() alone would count it as shown,
+  // the boxes it is measured against being as empty as it is.
+  navFocusShown = !!a && a.getClientRects().length > 0 && inNavView(a);
+}
+
+let navWired = false;
+/** Wires, once, what keeps the nav usable while it changes: at its first update, early in startup. */
+function wireNav(nav) {
+  if (navWired) return;
+  navWired = true;
+  const panel = $('#sidenav') ?? nav;
+  holdForPress(panel);
+  document.addEventListener('focusin', noteNavFocus);
+  // The scroll boxes: the nav from 1100 px (the pill below it shares the sidebar's height with it), the open menu below
+  // that (the whole panel scrolls). A scroll says whether the focused link is still in view; a change of size brings it
+  // back into view if it was. The browser reports a change of size once a frame at most, and scrolling changes no size,
+  // so this never loops.
+  const boxes = [...new Set([nav, panel])];
+  for (const box of boxes) box.addEventListener('scroll', noteNavFocus, { passive: true });
+  if (typeof ResizeObserver !== 'function') return;
+  const resized = new ResizeObserver(() => {
+    const a = focusedNavLink();
+    if (a && navFocusShown && a.getClientRects().length && !inNavView(a)) a.scrollIntoView({ block: 'nearest' });
+    // Measured again for the next change, as nothing else would: a taller nav (a shorter pill, a taller window) can
+    // bring a link into view without a scroll, and it is then kept in view when the nav shrinks again.
+    noteNavFocus();
+  });
+  for (const box of boxes) resized.observe(box);
+}
+
+/**
+ * A press in the sidebar or the menu (a mouse button, a finger or a pen down) holds updates of the nav back until its
+ * click has landed. While the button is down, a link added above the one under the pointer would move it away, and the
+ * click would then land on whatever took its place, or nowhere. A mouse's click comes with its release, a tap's a
+ * moment after; when no click comes (the pointer moved off, a drag, a long press, the window lost focus), the update is
+ * not held for long.
+ */
+const navHold = { down: false, timer: 0, pending: false };
+function holdForPress(panel) {
+  const release = (ms) => {
+    if (!navHold.down && !navHold.timer) return;
+    navHold.down = false;
+    clearTimeout(navHold.timer);
+    navHold.timer = setTimeout(() => {
+      navHold.timer = 0;
+      if (!navHold.pending) return;
+      navHold.pending = false;
+      buildNav();
+    }, ms);
+  };
+  panel.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    clearTimeout(navHold.timer);
+    navHold.timer = 0;
+    navHold.down = true;
+  });
+  window.addEventListener(
+    'pointerup',
+    (e) => {
+      if (e.isPrimary && navHold.down) release(500);
+    },
+    true,
+  );
+  // The click the release made: the update runs in the next task, once the click has been handled.
+  window.addEventListener(
+    'click',
+    () => {
+      if (!navHold.down) release(0);
+    },
+    true,
+  );
+  for (const type of ['pointercancel', 'dragstart', 'contextmenu']) window.addEventListener(type, () => release(0), true);
+  window.addEventListener('blur', () => release(0));
 }
 
 /** Whether a nav link shows in full: in the open menu's panel below 1100 px, in the sidebar's list from 1100 px. */

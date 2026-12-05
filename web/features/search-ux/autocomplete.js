@@ -8,7 +8,7 @@
 // Keys: ArrowDown/ArrowUp move (ArrowDown also opens), Enter picks, Escape closes, Home/End jump. Values come from the
 // index (attacker-controlled names), so every option is built with html`` and inserted as text.
 
-import { api, featureLabel, html, num, setHTML } from '../../lib.js';
+import { api, featureLabel, html, listen, num, setHTML } from '../../lib.js';
 import { applySuggestion, tokenAt } from './logic.js';
 
 const CORE_TARGETS = [
@@ -231,27 +231,32 @@ function onKeyDown(e) {
   } else if (e.key === 'Tab') close();
 }
 
-/** Wire the listbox once (module top level). `announce` speaks through the module's aria-live region. */
+/**
+ * Wire the listbox once (module top level). `announce` speaks through the module's aria-live region. The listeners
+ * that open, fill and drive the list go through listen(), so a rolled-back search-ux stops suggesting. The two that
+ * only close it (focus leaving the field, another page) stay plain listeners: a list open when the module is rolled
+ * back still closes then, instead of staying over the page.
+ */
 export function initAutocomplete({ announce } = {}) {
   if (typeof announce === 'function') S.announce = announce;
-  document.addEventListener('focusin', (e) => {
+  listen(document, 'focusin', (e) => {
     const t = targetOf(e.target);
     if (t) attach(e.target, t);
     else if (S.el && e.target !== S.el && !S.list?.contains(e.target)) detach();
   });
-  document.addEventListener('input', (e) => {
+  listen(document, 'input', (e) => {
     if (e.target === S.el && e.isTrusted) schedule();
   });
   // Capture: run before the form's own Enter handling (the feature box, implicit submit).
-  document.addEventListener('keydown', onKeyDown, true);
+  listen(document, 'keydown', onKeyDown, true);
   document.addEventListener('focusout', (e) => {
     if (e.target !== S.el) return;
     setTimeout(() => {
       if (S.el && document.activeElement !== S.el) close();
     }, 0);
   });
-  window.addEventListener('resize', position);
-  window.addEventListener('scroll', position, { passive: true });
+  listen(window, 'resize', position);
+  listen(window, 'scroll', position, { passive: true });
   window.addEventListener('hashchange', detach);
 }
 

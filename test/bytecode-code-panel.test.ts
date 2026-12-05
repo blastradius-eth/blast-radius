@@ -64,7 +64,7 @@ test("the place of a view is saved only while its viewer is in the page, as the 
 });
 
 test('a ?code= link followed again in the same page load is honoured when its contract is drawn', () => {
-  const onHash = /window\.addEventListener\('hashchange', \(\) => \{[\s\S]*?\n {2}\}\);/.exec(js)?.[0] ?? '';
+  const onHash = /listen\(window, 'hashchange', \(\) => \{[\s\S]*?\n {2}\}\);/.exec(js)?.[0] ?? '';
   assert.match(onHash, /if \(link && codeTabFromHash\(location\.hash, link\[1\], link\[2\]\)\) hashHonoured\.delete\(keyOf\(link\[1\], link\[2\]\)\);/);
   // the key the section honours a link under is the one the listener drops
   assert.match(js, /const pk = keyOf\(chainId, address\);/);

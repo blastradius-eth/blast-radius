@@ -12,7 +12,7 @@
 // code on screen ("Trojan Source"). Nothing here touches the DOM when the module is imported: the pure helpers run
 // under Node in test/bytecode-decompile-http.test.ts and test/bytecode-code-panel.test.ts.
 
-import { api, copyAndToast, downloadText, html, isBusy, num, setBusy, setHTML, short, toast, addStylesheet, contractHref } from '../../lib.js';
+import { api, copyAndToast, downloadText, html, isBusy, num, setBusy, setHTML, short, toast, addStylesheet, contractHref, listen } from '../../lib.js';
 
 /* ------------------------------------------------------------------ pure helpers (no DOM) */
 
@@ -998,11 +998,13 @@ export async function fetchView(chainId, address, tab, lookup, timeoutMs) {
 /**
  * Once, from bytecode.js: the panel's stylesheet, and a listener that notes which view a followed "Decompiled" link
  * asks for (the app's own link handler opens the drawer; the section then opens the Code panel on that view). When the
- * drawer already shows that contract, its panel opens at once.
+ * drawer already shows that contract, its panel opens at once. Both listeners go through listen(): they stop if the
+ * bytecode module is rolled back.
  */
 export function installCodeView() {
   addStylesheet(new URL('./decompiled.css', import.meta.url));
-  document.addEventListener(
+  listen(
+    document,
     'click',
     (e) => {
       const a = e.target instanceof Element ? e.target.closest('a[data-bc-open-code]') : null;
@@ -1021,7 +1023,7 @@ export function installCodeView() {
   );
   // a ?code= deep link to the contract already on screen (typed, or Back / Forward): the app does not redraw the
   // drawer for it, so the panel opens on that view itself
-  window.addEventListener('hashchange', () => {
+  listen(window, 'hashchange', () => {
     // a ?code= link followed now is honoured when its contract's section draws, even if one was in this page load
     const link = /^#\/contract\/([^/?#]+)\/([^/?#]+)\?/.exec(String(location.hash ?? ''));
     if (link && codeTabFromHash(location.hash, link[1], link[2])) hashHonoured.delete(keyOf(link[1], link[2]));
